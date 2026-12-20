@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_primary">#0B0B10</color>
+    <color name="bg_secondary">#13141C</color>
+    <color name="card_surface">#1A1C26</color>
+    <color name="accent_primary">#FF4655</color>
+    <color name="accent_secondary">#F59E0B</color>
+    <color name="status_success">#22C55E</color>
+    <color name="status_warning">#FB923C</color>
+    <color name="status_danger">#F43F5E</color>
+    <color name="text_main">#F8FAFC</color>
+    <color name="text_secondary">#A1A6B8</color>
+</resources>

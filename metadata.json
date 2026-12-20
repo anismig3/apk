@@ -1,0 +1,6 @@
+{
+  "name": "Cyber Arena",
+  "description": "Offline-first gaming center management mobile companion with sessions, POS cashier, inventory, finance, reservations, and trilingual RTL/LTR support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
