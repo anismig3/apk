@@ -109,21 +109,21 @@ object ExportManager {
         canvas.drawText("Generated: $dateStr  |  Mode: Standalone SQLite", 36f, y, bodyPaint)
         y += 30f
 
-        canvas.drawText("Total Revenue: ${"%.0f".format(totalRevenue)} $currency", 36f, y, boldPaint)
+        canvas.drawText("Total Revenue: ${String.format(Locale.US, "%.0f", totalRevenue)} $currency", 36f, y, boldPaint)
         y += 18f
-        canvas.drawText("Total Expenses: ${"%.0f".format(totalExpenses)} $currency", 36f, y, boldPaint)
+        canvas.drawText("Total Expenses: ${String.format(Locale.US, "%.0f", totalExpenses)} $currency", 36f, y, boldPaint)
         y += 18f
-        canvas.drawText("Net Profit: ${"%.0f".format(totalRevenue - totalExpenses)} $currency", 36f, y, boldPaint)
+        canvas.drawText("Net Profit: ${String.format(Locale.US, "%.0f", totalRevenue - totalExpenses)} $currency", 36f, y, boldPaint)
         y += 18f
         canvas.drawText("Total Sessions Recorded: ${sessions.size}", 36f, y, boldPaint)
         y += 28f
 
         canvas.drawText("Recent Transactions:", 36f, y, boldPaint)
         y += 18f
-        val fmt = SimpleDateFormat("dd/MM HH:mm", Locale.FRANCE)
+        val fmt = SimpleDateFormat("dd/MM HH:mm", Locale.US)
         transactions.take(28).forEach { tx ->
             if (y > 800f) return@forEach
-            val line = "${fmt.format(Date(tx.createdAt))}  |  ${tx.receiptNumber}  |  ${tx.transactionType}  |  ${"%.0f".format(tx.totalDzd)} $currency"
+            val line = "${fmt.format(Date(tx.createdAt))}  |  ${tx.receiptNumber}  |  ${tx.transactionType}  |  ${String.format(Locale.US, "%.0f", tx.totalDzd)} $currency"
             canvas.drawText(line, 36f, y, bodyPaint)
             y += 15f
         }
@@ -141,7 +141,7 @@ object ExportManager {
         withContext(Dispatchers.IO) {
             val root = JSONObject()
             root.put("app", "CYBER_ARENA_MOBILE")
-            root.put("schemaVersion", 2)
+            root.put("schemaVersion", 4)
             root.put("createdAt", System.currentTimeMillis())
 
             val zones = JSONArray()
@@ -169,10 +169,26 @@ object ExportManager {
                     put("id", c.id); put("customerCode", c.customerCode); put("fullName", c.fullName)
                     put("phone", c.phone); put("notes", c.notes)
                     put("totalSpendingDzd", c.totalSpendingDzd); put("totalSessions", c.totalSessions)
-                    put("loyaltyPoints", c.loyaltyPoints); put("registeredAt", c.registeredAt)
+                    put("loyaltyPoints", c.loyaltyPoints); put("debtBalanceDzd", c.debtBalanceDzd)
+                    put("registeredAt", c.registeredAt)
                 })
             }
             root.put("customers", customers)
+
+            val customerDebts = JSONArray()
+            db.customerDao().getDebtsOnce().forEach { cd ->
+                customerDebts.put(JSONObject().apply {
+                    put("customerId", cd.customerId)
+                    put("customerNameSnapshot", cd.customerNameSnapshot)
+                    put("entryType", cd.entryType)
+                    put("amountDzd", cd.amountDzd)
+                    put("paymentMethod", cd.paymentMethod)
+                    put("note", cd.note)
+                    put("createdByUserId", cd.createdByUserId ?: JSONObject.NULL)
+                    put("createdAt", cd.createdAt)
+                })
+            }
+            root.put("customerDebts", customerDebts)
 
             val categories = JSONArray()
             db.inventoryDao().getCategoriesOnce().forEach { c ->
@@ -229,9 +245,27 @@ object ExportManager {
                     put("isPaid", s.isPaid); put("startedByUserId", s.startedByUserId)
                     put("closedByUserId", s.closedByUserId ?: JSONObject.NULL)
                     put("operationToken", s.operationToken)
+                    put("carriedCostDzd", s.carriedCostDzd)
+                    put("carriedMinutes", s.carriedMinutes)
+                    put("transferCount", s.transferCount)
                 })
             }
             root.put("sessions", sessions)
+
+            val sessionOrders = JSONArray()
+            db.sessionDao().getAllOrdersOnce().forEach { o ->
+                sessionOrders.put(JSONObject().apply {
+                    put("sessionId", o.sessionId)
+                    put("productId", o.productId ?: JSONObject.NULL)
+                    put("itemName", o.itemName)
+                    put("quantity", o.quantity)
+                    put("unitPriceDzd", o.unitPriceDzd)
+                    put("totalDzd", o.totalDzd)
+                    put("addedByUserId", o.addedByUserId ?: JSONObject.NULL)
+                    put("createdAt", o.createdAt)
+                })
+            }
+            root.put("sessionOrders", sessionOrders)
 
             val reservations = JSONArray()
             db.reservationDao().getReservationsOnce().forEach { r ->
@@ -347,10 +381,10 @@ object ExportManager {
             val sqlDb = db.openHelper.writableDatabase
             // Clear operational tables in FK-safe child-first order
             listOf(
-                "transaction_items", "transactions", "session_events", "sessions",
+                "transaction_items", "transactions", "session_orders", "session_events", "sessions",
                 "reservations", "inventory_movements", "products", "suppliers",
                 "categories", "cash_movements", "cash_registers", "expenses",
-                "maintenance_records", "notifications", "devices", "zones", "customers"
+                "maintenance_records", "notifications", "customer_debts", "devices", "zones", "customers"
             ).forEach { table -> sqlDb.execSQL("DELETE FROM $table") }
 
             val zoneMap = mutableMapOf<Long, Long>()
@@ -403,10 +437,30 @@ object ExportManager {
                             totalSpendingDzd = o.optDouble("totalSpendingDzd", 0.0),
                             totalSessions = o.optInt("totalSessions", 0),
                             loyaltyPoints = o.optInt("loyaltyPoints", 0),
+                            debtBalanceDzd = o.optDouble("debtBalanceDzd", 0.0),
                             registeredAt = o.optLong("registeredAt", System.currentTimeMillis())
                         )
                     )
                     customerMap[o.getLong("id")] = newId
+                }
+            }
+
+            root.optJSONArray("customerDebts")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val cId = customerMap[o.optLong("customerId")] ?: continue
+                    db.customerDao().insertDebt(
+                        CustomerDebtEntity(
+                            customerId = cId,
+                            customerNameSnapshot = o.optString("customerNameSnapshot"),
+                            entryType = o.optString("entryType", "DEBT"),
+                            amountDzd = o.optDouble("amountDzd", 0.0),
+                            paymentMethod = o.optString("paymentMethod", ""),
+                            note = o.optString("note", ""),
+                            createdByUserId = safeUserNull(o, "createdByUserId"),
+                            createdAt = o.optLong("createdAt", System.currentTimeMillis())
+                        )
+                    )
                 }
             }
 
@@ -501,10 +555,32 @@ object ExportManager {
                             isPaid = o.optBoolean("isPaid", true),
                             startedByUserId = safeUser(o.optLong("startedByUserId")),
                             closedByUserId = safeUserNull(o, "closedByUserId"),
-                            operationToken = o.optString("operationToken", "restored-$i-${System.currentTimeMillis()}")
+                            operationToken = o.optString("operationToken", "restored-$i-${System.currentTimeMillis()}"),
+                            carriedCostDzd = o.optDouble("carriedCostDzd", 0.0),
+                            carriedMinutes = o.optLong("carriedMinutes", 0L),
+                            transferCount = o.optInt("transferCount", 0)
                         )
                     )
                     if (oldId > 0) sessionMap[oldId] = newId
+                }
+            }
+
+            root.optJSONArray("sessionOrders")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val sId = sessionMap[o.optLong("sessionId")] ?: continue
+                    db.sessionDao().insertSessionOrder(
+                        SessionOrderEntity(
+                            sessionId = sId,
+                            productId = if (o.isNull("productId")) null else prodMap[o.optLong("productId")],
+                            itemName = o.optString("itemName"),
+                            quantity = o.optInt("quantity", 1),
+                            unitPriceDzd = o.optDouble("unitPriceDzd", 0.0),
+                            totalDzd = o.optDouble("totalDzd", 0.0),
+                            addedByUserId = safeUserNull(o, "addedByUserId"),
+                            createdAt = o.optLong("createdAt", System.currentTimeMillis())
+                        )
+                    )
                 }
             }
 
@@ -671,6 +747,25 @@ object ExportManager {
             .listFiles { f -> f.extension == "json" }
             ?.sortedByDescending { it.lastModified() }
             ?: emptyList()
+
+    /**
+     * Creates a daily automatic snapshot (cyber_arena_auto_yyyyMMdd.json) and keeps
+     * only the 7 most recent auto-backups to protect device storage.
+     */
+    suspend fun createAutoDailyBackup(context: Context, db: CyberArenaDatabase, dayKey: String): ExportResult =
+        withContext(Dispatchers.IO) {
+            val baseResult = createJsonBackup(context, db)
+            val autoFile = File(backupsDir(context), "cyber_arena_auto_$dayKey.json")
+            if (autoFile.exists()) autoFile.delete()
+            baseResult.file.copyTo(autoFile, overwrite = true)
+            baseResult.file.delete()
+            val autoFiles = backupsDir(context)
+                .listFiles { f -> f.name.startsWith("cyber_arena_auto_") && f.extension == "json" }
+                ?.sortedByDescending { it.lastModified() }
+                ?: emptyList()
+            autoFiles.drop(7).forEach { it.delete() }
+            ExportResult(autoFile, "application/json", "Auto backup saved: ${autoFile.name}")
+        }
 
     fun getLatestBackupFile(context: Context): File? = listBackupFiles(context).firstOrNull()
 

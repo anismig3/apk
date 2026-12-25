@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Adaptive Notification Tokens (Dark System Theme) -->
+    <color name="notif_card_bg">#1A1C26</color>
+    <color name="notif_card_stroke">#2C3042</color>
+    <color name="notif_title_text">#F8FAFC</color>
+    <color name="notif_body_text">#CBD5E1</color>
+    <color name="notif_meta_text">#94A3B8</color>
+    <color name="notif_divider">#2B2E3D</color>
+    <color name="notif_pill_bg">#2EFF4655</color>
+</resources>

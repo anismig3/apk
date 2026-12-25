@@ -77,6 +77,7 @@ enum class SessionStatus {
 
 enum class PaymentMethod {
     CASH,
+    DEBT,
     CARD_ELECTRONIC,
     SESSION_TAB
 }
@@ -89,6 +90,7 @@ enum class CashMovementType {
     WITHDRAWAL,
     EXPENSE,
     REFUND,
+    DEBT_PAYMENT,
     CLOSING
 }
 
@@ -112,10 +114,12 @@ enum class NotificationKind {
     RESERVATION_UPCOMING,
     LOW_STOCK,
     MAINTENANCE,
+    CUSTOMER_DEBT,
     DAILY_CLOSING
 }
 
 enum class BillingRounding(val minutesStep: Int, val label: String) {
+    EXACT_SECOND(0, "1 sec"),
     EXACT_MINUTE(1, "1 min"),
     FIVE_MINUTES(5, "5 min"),
     FIFTEEN_MINUTES(15, "15 min"),
@@ -123,6 +127,6 @@ enum class BillingRounding(val minutesStep: Int, val label: String) {
 
     companion object {
         fun fromStep(step: Int): BillingRounding =
-            entries.firstOrNull { it.minutesStep == step } ?: FIVE_MINUTES
+            entries.firstOrNull { it.minutesStep == step } ?: EXACT_SECOND
     }
 }

@@ -192,8 +192,111 @@ data class AppStrings(
     val restoreSuccess: String,
     val backupListTitle: String,
     val noBackupsFound: String,
-    val wipeDone: String
+    val wipeDone: String,
+    // Employee Delete
+    val deleteEmployee: String,
+    val deleteEmployeeConfirmTitle: String,
+    val deleteEmployeeConfirmDesc: String,
+    val employeeDeleted: String,
+    // Pro Reports
+    val days7: String,
+    val days14: String,
+    val days30: String,
+    val revenueMix: String,
+    val profitMargin: String,
+    val avgTicket: String,
+    val sessionsCountLabel: String,
+    val salesCountLabel: String,
+    val tapBarHint: String,
+    val selectedDayDetails: String,
+    val dailyOverview: String,
+    val deviceRevenueTitle: String,
+    val paymentMethodsTitle: String,
+    val employeePerformance: String,
+    // Customer Debts
+    val debts: String,
+    val debtBalance: String,
+    val totalDebts: String,
+    val debtorsCount: String,
+    val debtorsTab: String,
+    val debtHistoryTab: String,
+    val addDebt: String,
+    val payDebt: String,
+    val payFull: String,
+    val debtReason: String,
+    val debtRecorded: String,
+    val debtPaymentRecorded: String,
+    val noDebt: String,
+    val debtAmountInvalid: String,
+    val debtOverpaymentBlocked: String,
+    // Heads-up Notifications
+    val notificationsPopupDesc: String,
+    val testNotification: String,
+    val testNotificationTitle: String,
+    val testNotificationBody: String,
+    val testNotificationSent: String,
+    val notificationPermissionDenied: String,
+    // Session Orders & Transfer
+    val ordersLabel: String,
+    val addOrder: String,
+    val attachToSession: String,
+    val orderAddedToSession: String,
+    val orderRemoved: String,
+    val transferDevice: String,
+    val selectTargetDevice: String,
+    val sessionTransferred: String,
+    val transferredBadge: String,
+    val previousPlayCost: String,
+    val playCostLabel: String,
+    val noAvailableDevices: String,
+    // Thermal Bluetooth Printer
+    val thermalPrinter: String,
+    val paperWidth: String,
+    val pairedPrinters: String,
+    val noPairedPrinters: String,
+    val printThermal: String,
+    val payAndPrint: String,
+    val testPrint: String,
+    val printerConnected: String,
+    val printerNotSelected: String,
+    val printerPermissionNeeded: String,
+    val printSuccess: String,
+    val printFailed: String,
+    val bluetoothOff: String,
+    val refreshDevices: String,
+    // Auto Backup & App Lock
+    val securityAndBackup: String,
+    val autoBackupDaily: String,
+    val autoBackupDesc: String,
+    val lastAutoBackupLabel: String,
+    val appLockTitle: String,
+    val appLockDesc: String,
+    val lockImmediate: String,
+    val lock1Min: String,
+    val lock5Min: String,
+    val appLockedSubtitle: String,
+    // Cash / Debt payment methods
+    val paymentDebt: String,
+    val selectCustomerForDebt: String
 ) {
+    fun billingRoundingLabel(rounding: com.example.core.model.BillingRounding): String = when (rounding) {
+        com.example.core.model.BillingRounding.EXACT_SECOND ->
+            if (language == AppLanguage.AR) "بالثانية (دقيق)" else if (language == AppLanguage.FR) "À la seconde" else "1 sec (Exact)"
+        com.example.core.model.BillingRounding.EXACT_MINUTE ->
+            if (language == AppLanguage.AR) "1 دقيقة" else "1 min"
+        com.example.core.model.BillingRounding.FIVE_MINUTES ->
+            if (language == AppLanguage.AR) "5 دقائق" else "5 min"
+        com.example.core.model.BillingRounding.FIFTEEN_MINUTES ->
+            if (language == AppLanguage.AR) "15 دقيقة" else "15 min"
+        com.example.core.model.BillingRounding.THIRTY_MINUTES ->
+            if (language == AppLanguage.AR) "30 دقيقة" else "30 min"
+    }
+
+    fun paymentMethodLabel(method: String): String = when (method) {
+        "CASH" -> paymentCash
+        "DEBT" -> paymentDebt
+        else -> paymentCash
+    }
     fun deviceTypeLabel(type: String): String = when (type) {
         "BILLIARD" -> if (language == AppLanguage.AR) "بلياردو" else if (language == AppLanguage.FR) "Billard" else "Billiard"
         "PC" -> "PC"
@@ -306,11 +409,88 @@ object LocalizationProvider {
         markAllRead = "Mark all read",
         deleteAllData = "Delete All Data",
         deleteAllConfirmTitle = "Erase All App Data?",
-        deleteAllConfirmDesc = "This permanently deletes all devices, sessions, sales, products, customers, expenses, reservations, and logs. Staff roles and your Owner PIN stay intact.",
+        deleteAllConfirmDesc = "This permanently deletes all devices, sessions, sales, products, customers, expenses, reservations, logs, and employees. Only the Owner account (PIN) stays intact.",
         restoreSuccess = "Backup restored successfully",
         backupListTitle = "Saved Backups",
         noBackupsFound = "No backup files yet",
-        wipeDone = "All data cleared — app is now empty"
+        wipeDone = "All data and non-owner employees cleared",
+        deleteEmployee = "Delete Employee",
+        deleteEmployeeConfirmTitle = "Remove Employee?",
+        deleteEmployeeConfirmDesc = "This permanently removes this staff account. Historical sales and sessions remain intact under the Owner account.",
+        employeeDeleted = "Employee deleted",
+        days7 = "7D",
+        days14 = "14D",
+        days30 = "30D",
+        revenueMix = "Revenue Mix",
+        profitMargin = "Profit Margin",
+        avgTicket = "Avg Ticket",
+        sessionsCountLabel = "Sessions",
+        salesCountLabel = "Sales",
+        tapBarHint = "Tap any day bar to inspect exact figures",
+        selectedDayDetails = "Selected Day",
+        dailyOverview = "Daily Revenue vs Expenses",
+        deviceRevenueTitle = "Top Devices Breakdown",
+        paymentMethodsTitle = "Payment Methods",
+        employeePerformance = "Staff Performance",
+        debts = "Debts",
+        debtBalance = "Debt Balance",
+        totalDebts = "Total Debts",
+        debtorsCount = "Debtors",
+        debtorsTab = "With Debt",
+        debtHistoryTab = "Debt Ledger",
+        addDebt = "Add Debt",
+        payDebt = "Pay Debt",
+        payFull = "Pay Full",
+        debtReason = "Reason / Note",
+        debtRecorded = "Debt recorded",
+        debtPaymentRecorded = "Debt payment recorded",
+        noDebt = "No Debt",
+        debtAmountInvalid = "Enter a valid positive amount",
+        debtOverpaymentBlocked = "Amount exceeds remaining debt",
+        notificationsPopupDesc = "Show floating phone pop-up banner with sound & vibration",
+        testNotification = "Test Pop-Up",
+        testNotificationTitle = "Cyber Arena Alert",
+        testNotificationBody = "Pop-up notifications are working properly on this phone.",
+        testNotificationSent = "Test pop-up notification sent",
+        notificationPermissionDenied = "Enable notification permission in Android settings",
+        ordersLabel = "Orders",
+        addOrder = "Add Order",
+        attachToSession = "Attach to Session",
+        orderAddedToSession = "Order added to session bill",
+        orderRemoved = "Order removed & stock restored",
+        transferDevice = "Transfer",
+        selectTargetDevice = "Select New Device",
+        sessionTransferred = "Player transferred to new device",
+        transferredBadge = "Moved",
+        previousPlayCost = "Previous Station",
+        playCostLabel = "Play Time",
+        noAvailableDevices = "No available stations right now",
+        thermalPrinter = "Thermal Printer (BT)",
+        paperWidth = "Paper Width",
+        pairedPrinters = "Paired Printers",
+        noPairedPrinters = "No paired Bluetooth devices found",
+        printThermal = "Thermal Print",
+        payAndPrint = "Pay & Print",
+        testPrint = "Test Print",
+        printerConnected = "Saved",
+        printerNotSelected = "No printer selected",
+        printerPermissionNeeded = "Allow Bluetooth permission to list printers",
+        printSuccess = "Receipt sent to thermal printer",
+        printFailed = "Printer error — check power & connection",
+        bluetoothOff = "Turn on Bluetooth first",
+        refreshDevices = "Refresh",
+        securityAndBackup = "Auto-Backup & App Lock",
+        autoBackupDaily = "Daily Auto-Backup",
+        autoBackupDesc = "Automatically saves a snapshot once a day (keeps last 7)",
+        lastAutoBackupLabel = "Last auto-backup",
+        appLockTitle = "Optional PIN Lock",
+        appLockDesc = "Require 4-digit PIN when returning to the app",
+        lockImmediate = "Now",
+        lock1Min = "1 min",
+        lock5Min = "5 min",
+        appLockedSubtitle = "Enter your 4-digit PIN to resume",
+        paymentDebt = "Debt",
+        selectCustomerForDebt = "Select a customer to record debt"
     )
 
     private val frenchStrings = AppStrings(
@@ -376,11 +556,88 @@ object LocalizationProvider {
         markAllRead = "Tout marquer lu",
         deleteAllData = "Tout supprimer",
         deleteAllConfirmTitle = "Effacer toutes les données ?",
-        deleteAllConfirmDesc = "Supprime définitivement tous les postes, sessions, ventes, produits, clients, dépenses, réservations et journaux. Votre compte Propriétaire (PIN) est conservé.",
+        deleteAllConfirmDesc = "Supprime définitivement tous les postes, sessions, ventes, produits, clients, dépenses, réservations, journaux et employés. Seul le compte Propriétaire (PIN) est conservé.",
         restoreSuccess = "Sauvegarde restaurée avec succès",
         backupListTitle = "Sauvegardes enregistrées",
         noBackupsFound = "Aucune sauvegarde trouvée",
-        wipeDone = "Toutes les données ont été supprimées"
+        wipeDone = "Toutes les données et employés supprimés",
+        deleteEmployee = "Supprimer l'employé",
+        deleteEmployeeConfirmTitle = "Supprimer cet employé ?",
+        deleteEmployeeConfirmDesc = "Ce compte sera supprimé définitivement. L'historique des ventes et sessions reste conservé sous le compte Propriétaire.",
+        employeeDeleted = "Employé supprimé",
+        days7 = "7J",
+        days14 = "14J",
+        days30 = "30J",
+        revenueMix = "Répartition des revenus",
+        profitMargin = "Marge nette",
+        avgTicket = "Panier moyen",
+        sessionsCountLabel = "Sessions",
+        salesCountLabel = "Ventes",
+        tapBarHint = "Touchez une colonne pour afficher les chiffres exacts",
+        selectedDayDetails = "Jour sélectionné",
+        dailyOverview = "Revenus vs Dépenses par jour",
+        deviceRevenueTitle = "Performance par poste",
+        paymentMethodsTitle = "Modes de paiement",
+        employeePerformance = "Performance équipe",
+        debts = "Dettes",
+        debtBalance = "Solde dette",
+        totalDebts = "Total des dettes",
+        debtorsCount = "Débiteurs",
+        debtorsTab = "Avec dette",
+        debtHistoryTab = "Historique dettes",
+        addDebt = "Ajouter dette",
+        payDebt = "Encaisser",
+        payFull = "Tout payer",
+        debtReason = "Motif / Note",
+        debtRecorded = "Dette enregistrée",
+        debtPaymentRecorded = "Paiement de dette enregistré",
+        noDebt = "Sans dette",
+        debtAmountInvalid = "Entrez un montant positif valide",
+        debtOverpaymentBlocked = "Le montant dépasse la dette restante",
+        notificationsPopupDesc = "Afficher une bannière flottante avec son et vibration",
+        testNotification = "Tester l'alerte",
+        testNotificationTitle = "Alerte Cyber Arena",
+        testNotificationBody = "Les notifications flottantes fonctionnent sur ce téléphone.",
+        testNotificationSent = "Notification de test envoyée",
+        notificationPermissionDenied = "Activez la permission de notification dans les paramètres",
+        ordersLabel = "Commandes",
+        addOrder = "Commander",
+        attachToSession = "Lier à une session",
+        orderAddedToSession = "Commande ajoutée à la session",
+        orderRemoved = "Commande retirée et stock restitué",
+        transferDevice = "Transférer",
+        selectTargetDevice = "Nouveau poste",
+        sessionTransferred = "Joueur transféré avec succès",
+        transferredBadge = "Transféré",
+        previousPlayCost = "Poste précédent",
+        playCostLabel = "Temps de jeu",
+        noAvailableDevices = "Aucun poste disponible actuellement",
+        thermalPrinter = "Imprimante Thermique (BT)",
+        paperWidth = "Largeur papier",
+        pairedPrinters = "Imprimantes appairées",
+        noPairedPrinters = "Aucun appareil Bluetooth appairé",
+        printThermal = "Imprimer ticket",
+        payAndPrint = "Payer & Imprimer",
+        testPrint = "Impression test",
+        printerConnected = "Enregistrée",
+        printerNotSelected = "Aucune imprimante sélectionnée",
+        printerPermissionNeeded = "Autorisez le Bluetooth pour voir les imprimantes",
+        printSuccess = "Ticket envoyé à l'imprimante",
+        printFailed = "Échec d'impression — vérifiez l'imprimante",
+        bluetoothOff = "Activez d'abord le Bluetooth",
+        refreshDevices = "Actualiser",
+        securityAndBackup = "Sauvegarde Auto & Verrouillage",
+        autoBackupDaily = "Sauvegarde quotidienne auto",
+        autoBackupDesc = "Enregistre automatiquement 1 copie/jour (garde les 7 dernières)",
+        lastAutoBackupLabel = "Dernière copie auto",
+        appLockTitle = "Verrouillage PIN optionnel",
+        appLockDesc = "Demander le code PIN au retour dans l'application",
+        lockImmediate = "Immédiat",
+        lock1Min = "1 min",
+        lock5Min = "5 min",
+        appLockedSubtitle = "Entrez votre code PIN pour reprendre",
+        paymentDebt = "Dette",
+        selectCustomerForDebt = "Choisissez un client pour la dette"
     )
 
     private val arabicStrings = AppStrings(
@@ -446,44 +703,179 @@ object LocalizationProvider {
         markAllRead = "تحديد الكل كمقروء",
         deleteAllData = "حذف كل المعلومات",
         deleteAllConfirmTitle = "حذف جميع بيانات التطبيق؟",
-        deleteAllConfirmDesc = "سيتم حذف كل الأجهزة، الجلسات، المبيعات، المنتجات، الزبائن، المصاريف، الحجوزات والسجلات نهائياً ليعود التطبيق فارغاً تماماً (مع إبقاء رمز PIN الخاص بالمالك).",
+        deleteAllConfirmDesc = "سيتم حذف كل الأجهزة، الجلسات، المبيعات، المنتجات، الزبائن، المصاريف، الحجوزات، السجلات وجميع الموظفين نهائياً. يبقى فقط حساب المالك (رمز PIN).",
         restoreSuccess = "تمت استعادة النسخة الاحتياطية بنجاح",
         backupListTitle = "النسخ الاحتياطية المحفوظة",
         noBackupsFound = "لا توجد نسخ احتياطية بعد",
-        wipeDone = "تم حذف كل البيانات — التطبيق فارغ الآن"
+        wipeDone = "تم حذف كل البيانات والموظفين (ما عدا المالك)",
+        deleteEmployee = "حذف الموظف",
+        deleteEmployeeConfirmTitle = "حذف هذا الموظف؟",
+        deleteEmployeeConfirmDesc = "سيتم حذف حساب الموظف نهائياً، مع الاحتفاظ بسجل المبيعات والجلسات السابقة تحت حساب المالك.",
+        employeeDeleted = "تم حذف الموظف",
+        days7 = "7 أيام",
+        days14 = "14 يوم",
+        days30 = "30 يوم",
+        revenueMix = "توزيع المداخيل",
+        profitMargin = "هامش الربح",
+        avgTicket = "متوسط العملية",
+        sessionsCountLabel = "الجلسات",
+        salesCountLabel = "المبيعات",
+        tapBarHint = "اضغط على أي عمود يومي لعرض أرقامه التفصيلية",
+        selectedDayDetails = "اليوم المحدد",
+        dailyOverview = "المداخيل والمصاريف اليومية",
+        deviceRevenueTitle = "أداء الأجهزة والطاولات",
+        paymentMethodsTitle = "طرق الدفع",
+        employeePerformance = "أداء الموظفين",
+        debts = "الديون",
+        debtBalance = "مبلغ الدين",
+        totalDebts = "إجمالي الديون",
+        debtorsCount = "عدد المدينين",
+        debtorsTab = "عليهم دين",
+        debtHistoryTab = "سجل الديون",
+        addDebt = "إضافة دين",
+        payDebt = "تسديد",
+        payFull = "تسديد الكل",
+        debtReason = "السبب / ملاحظة",
+        debtRecorded = "تم تسجيل الدين بنجاح",
+        debtPaymentRecorded = "تم تسجيل تسديد الدين بنجاح",
+        noDebt = "بلا دين",
+        debtAmountInvalid = "أدخل مبلغاً صحيحاً أكبر من الصفر",
+        debtOverpaymentBlocked = "المبلغ أكبر من الدين المتبقي",
+        notificationsPopupDesc = "إظهار نافذة منبثقة من الهاتف مع صوت واهتزاز",
+        testNotification = "تجربة الإشعار",
+        testNotificationTitle = "تنبيه سايبر أرينا",
+        testNotificationBody = "الإشعارات المنبثقة تعمل بنجاح على هاتفك.",
+        testNotificationSent = "تم إرسال إشعار تجريبي",
+        notificationPermissionDenied = "يرجى تفعيل صلاحية الإشعارات من إعدادات الهاتف",
+        ordersLabel = "الطلبات",
+        addOrder = "إضافة طلب",
+        attachToSession = "ربط بجلسة نشطة",
+        orderAddedToSession = "تمت إضافة الطلب لحساب الجلسة",
+        orderRemoved = "تم حذف الطلب واسترجاع الكمية للمخزون",
+        transferDevice = "نقل الجهاز",
+        selectTargetDevice = "اختر الجهاز الجديد",
+        sessionTransferred = "تم نقل اللاعب إلى الجهاز الجديد",
+        transferredBadge = "تم النقل",
+        previousPlayCost = "الأجهزة السابقة",
+        playCostLabel = "وقت اللعب",
+        noAvailableDevices = "لا توجد أجهزة متاحة حالياً",
+        thermalPrinter = "طابعة حرارية (بلوتوث)",
+        paperWidth = "عرض الورق",
+        pairedPrinters = "الطابعات المقترنة",
+        noPairedPrinters = "لا توجد أجهزة بلوتوث مقترنة",
+        printThermal = "طباعة حرارية",
+        payAndPrint = "دفع وطباعة",
+        testPrint = "طباعة تجريبية",
+        printerConnected = "محفوظة",
+        printerNotSelected = "لم يتم اختيار طابعة",
+        printerPermissionNeeded = "يرجى تفعيل صلاحية البلوتوث لعرض الطابعات",
+        printSuccess = "تم إرسال الوصل إلى الطابعة الحرارية",
+        printFailed = "تعذرت الطباعة — تأكد من تشغيل الطابعة والاتصال",
+        bluetoothOff = "يرجى تشغيل البلوتوث أولاً",
+        refreshDevices = "تحديث",
+        securityAndBackup = "النسخ التلقائي وقفل التطبيق",
+        autoBackupDaily = "نسخة احتياطية يومية تلقائية",
+        autoBackupDesc = "تحفظ نسخة تلقائياً يومياً (تحتفظ بآخر 7 نسخ)",
+        lastAutoBackupLabel = "آخر نسخة تلقائية",
+        appLockTitle = "قفل اختياري برمز PIN",
+        appLockDesc = "طلب رمز PIN عند العودة للتطبيق بعد الخروج",
+        lockImmediate = "فوراً",
+        lock1Min = "1 دقيقة",
+        lock5Min = "5 دقائق",
+        appLockedSubtitle = "أدخل رمز PIN المكون من 4 أرقام للمتابعة",
+        paymentDebt = "دين",
+        selectCustomerForDebt = "اختر زبوناً لتسجيل الدين"
     )
 }
 
 object ArenaFormatters {
-    private val dzSymbols = DecimalFormatSymbols(Locale.FRANCE).apply {
+    private val dzSymbols = DecimalFormatSymbols(Locale.US).apply {
         groupingSeparator = ' '
         decimalSeparator = '.'
+        zeroDigit = '0'
+        minusSign = '-'
     }
     private val amountFormatter = DecimalFormat("#,##0", dzSymbols)
+    private val exactAmountFormatter = DecimalFormat("#,##0.00", dzSymbols)
+    private val decimalFormatter = DecimalFormat("#,##0.0", dzSymbols)
+
+    /**
+     * Wraps numeric/code tokens with Unicode Left-to-Right Isolate (\u2066...\u2069)
+     * so signs, thousands separators, colons, slashes, and dates never mirror in Arabic RTL.
+     */
+    fun ltr(text: String): String = "\u2066$text\u2069"
+
+    fun formatNumber(value: Number): String = ltr(amountFormatter.format(value))
 
     fun formatDzd(amount: Double, currencySuffix: String = "DZD"): String {
-        return "${amountFormatter.format(amount)} $currencySuffix"
+        val num = amountFormatter.format(amount)
+        return if (currencySuffix == "دج") {
+            "${ltr(num)} $currencySuffix"
+        } else {
+            ltr("$num $currencySuffix")
+        }
     }
 
+    /**
+     * Formats exact amounts with 2 decimal places (e.g., 12.50 دج) so live per-second
+     * session billing updates accurately every second.
+     */
+    fun formatExactDzd(amount: Double, currencySuffix: String = "DZD"): String {
+        val num = exactAmountFormatter.format(amount)
+        return if (currencySuffix == "دج") {
+            "${ltr(num)} $currencySuffix"
+        } else {
+            ltr("$num $currencySuffix")
+        }
+    }
+
+    fun formatSignedDzd(amount: Double, currencySuffix: String = "DZD"): String {
+        val prefix = when {
+            amount > 0 -> "+"
+            amount < 0 -> "-"
+            else -> ""
+        }
+        val num = amountFormatter.format(kotlin.math.abs(amount))
+        return if (currencySuffix == "دج") {
+            "${ltr("$prefix$num")} $currencySuffix"
+        } else {
+            ltr("$prefix$num $currencySuffix")
+        }
+    }
+
+    fun formatCompact(value: Double): String {
+        val abs = kotlin.math.abs(value)
+        val sign = if (value < 0) "-" else ""
+        return ltr(
+            when {
+                abs >= 1_000_000 -> "${decimalFormatter.format(abs / 1_000_000.0)}M"
+                abs >= 1_000 -> "${decimalFormatter.format(abs / 1_000.0)}K"
+                else -> amountFormatter.format(value)
+            }.let { if (abs >= 1_000 && sign.isNotEmpty()) "$sign$it" else it }
+        )
+    }
+
+    fun formatPercent(percent: Double): String = ltr("${decimalFormatter.format(percent)}%")
+
     fun formatTime24(epochMs: Long): String {
-        return SimpleDateFormat("HH:mm", Locale.FRANCE).format(Date(epochMs))
+        return ltr(SimpleDateFormat("HH:mm", Locale.US).format(Date(epochMs)))
+    }
+
+    fun formatDayMonth(epochMs: Long): String {
+        return ltr(SimpleDateFormat("dd/MM", Locale.US).format(Date(epochMs)))
     }
 
     fun formatDateLocal(epochMs: Long, language: AppLanguage): String {
         val pattern = when (language) {
-            AppLanguage.AR -> "yyyy/MM/dd"
+            AppLanguage.AR -> "dd/MM/yyyy"
             AppLanguage.FR -> "dd/MM/yyyy"
             AppLanguage.EN -> "dd MMM yyyy"
         }
-        val locale = when (language) {
-            AppLanguage.AR -> Locale("ar", "DZ")
-            AppLanguage.FR -> Locale("fr", "DZ")
-            AppLanguage.EN -> Locale.ENGLISH
-        }
-        return SimpleDateFormat(pattern, locale).format(Date(epochMs))
+        val locale = if (language == AppLanguage.EN) Locale.ENGLISH else Locale.US
+        return ltr(SimpleDateFormat(pattern, locale).format(Date(epochMs)))
     }
 
     fun formatDateTime24(epochMs: Long, language: AppLanguage): String {
-        return "${formatDateLocal(epochMs, language)} · ${formatTime24(epochMs)}"
+        return ltr("${SimpleDateFormat("dd/MM/yyyy", Locale.US).format(Date(epochMs))} · ${SimpleDateFormat("HH:mm", Locale.US).format(Date(epochMs))}")
     }
 }

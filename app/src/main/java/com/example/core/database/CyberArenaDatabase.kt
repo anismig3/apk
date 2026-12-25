@@ -29,8 +29,10 @@ import kotlinx.coroutines.withContext
         ZoneEntity::class,
         DeviceEntity::class,
         CustomerEntity::class,
+        CustomerDebtEntity::class,
         SessionEntity::class,
         SessionEventEntity::class,
+        SessionOrderEntity::class,
         ReservationEntity::class,
         TransactionEntity::class,
         TransactionItemEntity::class,
@@ -46,7 +48,7 @@ import kotlinx.coroutines.withContext
         SettingEntity::class,
         AuditLogEntity::class
     ],
-    version = 2,
+    version = 4,
     exportSchema = false
 )
 abstract class CyberArenaDatabase : RoomDatabase() {
@@ -74,6 +76,57 @@ abstract class CyberArenaDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE customers ADD COLUMN debtBalanceDzd REAL NOT NULL DEFAULT 0.0")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS customer_debts (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        customerId INTEGER NOT NULL,
+                        customerNameSnapshot TEXT NOT NULL,
+                        entryType TEXT NOT NULL,
+                        amountDzd REAL NOT NULL,
+                        paymentMethod TEXT NOT NULL,
+                        note TEXT NOT NULL,
+                        createdByUserId INTEGER,
+                        createdAt INTEGER NOT NULL,
+                        FOREIGN KEY(customerId) REFERENCES customers(id) ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_customer_debts_customerId ON customer_debts(customerId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_customer_debts_createdAt ON customer_debts(createdAt)")
+            }
+        }
+
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE sessions ADD COLUMN carriedCostDzd REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE sessions ADD COLUMN carriedMinutes INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE sessions ADD COLUMN transferCount INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS session_orders (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        sessionId INTEGER NOT NULL,
+                        productId INTEGER,
+                        itemName TEXT NOT NULL,
+                        quantity INTEGER NOT NULL,
+                        unitPriceDzd REAL NOT NULL,
+                        totalDzd REAL NOT NULL,
+                        addedByUserId INTEGER,
+                        createdAt INTEGER NOT NULL,
+                        FOREIGN KEY(sessionId) REFERENCES sessions(id) ON DELETE CASCADE,
+                        FOREIGN KEY(productId) REFERENCES products(id) ON DELETE SET NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_session_orders_sessionId ON session_orders(sessionId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_session_orders_productId ON session_orders(productId)")
+            }
+        }
+
         fun getInstance(context: Context): CyberArenaDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -81,7 +134,7 @@ abstract class CyberArenaDatabase : RoomDatabase() {
                     CyberArenaDatabase::class.java,
                     DB_NAME
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

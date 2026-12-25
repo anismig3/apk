@@ -5,6 +5,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.sp
 import com.example.R
 
@@ -121,7 +122,8 @@ fun buildCyberArenaTypography(isArabic: Boolean): Typography {
 val MonoTextStyle = TextStyle(
     fontFamily = JetBrainsMonoFontFamily,
     fontWeight = FontWeight.SemiBold,
-    fontFeatureSettings = "tnum"
+    fontFeatureSettings = "tnum",
+    textDirection = TextDirection.Ltr
 )
 
 val Typography = buildCyberArenaTypography(isArabic = false)

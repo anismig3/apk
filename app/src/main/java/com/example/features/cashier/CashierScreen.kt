@@ -64,7 +64,9 @@ fun CashierScreen(
     onCancelSaleWithReason: (String) -> Unit,
     onCheckout: (Double, PaymentMethod, Double, Long?) -> Unit,
     onDismissReceipt: () -> Unit,
-    onPrintReceipt: (TransactionEntity, (java.io.File) -> Unit) -> Unit
+    onPrintReceipt: (TransactionEntity, (java.io.File) -> Unit) -> Unit,
+    onAttachCartToSession: (Long) -> Unit,
+    onPrintThermalReceipt: (TransactionEntity) -> Unit
 ) {
     val context = LocalContext.current
     var tab by remember { mutableStateOf(0) } // 0=Cart/Checkout, 1=Catalog, 2=Sales
@@ -454,6 +456,12 @@ fun CashierScreen(
                                                 ArenaFormatters.formatDzd(tx.totalDzd, currency),
                                                 style = MonoTextStyle.copy(fontSize = 13.sp, color = if (cancelled) StatusDanger else StatusSuccess)
                                             )
+                                            IconButton(
+                                                onClick = { onPrintThermalReceipt(tx) },
+                                                modifier = Modifier.testTag("tx_thermal_print_${tx.id}")
+                                            ) {
+                                                Icon(Icons.Default.Receipt, contentDescription = strings.printThermal, tint = AccentVioletBright)
+                                            }
                                             IconButton(onClick = {
                                                 onPrintReceipt(tx) { pdf ->
                                                     LabelAndReceiptPrinter.printPdfFile(context, tx.receiptNumber, pdf)
@@ -489,9 +497,15 @@ fun CashierScreen(
             currency = currency,
             cart = cart,
             customers = data.customers,
+            openSessions = data.openSessions,
+            devicesById = remember(data.devices) { data.devices.associateBy { it.id } },
             canApplyDiscount = canApplyDiscount,
             checkoutInFlight = checkoutInFlight,
             onDismiss = { showCheckoutDialog = false },
+            onAttachToSession = { sessionId ->
+                onAttachCartToSession(sessionId)
+                showCheckoutDialog = false
+            },
             onCheckout = { discount, method, received, custId ->
                 onCheckout(discount, method, received, custId)
                 showCheckoutDialog = false
@@ -537,6 +551,11 @@ fun CashierScreen(
                         Text("${strings.discount}: -${ArenaFormatters.formatDzd(tx.discountDzd, currency)}", color = StatusWarning)
                     }
                     Text("${strings.total}: ${ArenaFormatters.formatDzd(tx.totalDzd, currency)}", style = MonoTextStyle.copy(fontSize = 16.sp, color = StatusSuccess))
+                    StatusPill(
+                        text = strings.paymentMethodLabel(tx.paymentMethod),
+                        color = if (tx.paymentMethod == PaymentMethod.DEBT.name) StatusWarning else StatusSuccess,
+                        dot = true
+                    )
                     if (tx.paymentMethod == PaymentMethod.CASH.name) {
                         Text("${strings.cashReceived}: ${ArenaFormatters.formatDzd(tx.cashReceivedDzd, currency)}", color = TextSecondary)
                         Text("${strings.changeDue}: ${ArenaFormatters.formatDzd(tx.changeDueDzd, currency)}", color = AccentCyanBright)
@@ -544,17 +563,29 @@ fun CashierScreen(
                 }
             },
             confirmButton = {
-                Button(
-                    onClick = {
-                        onPrintReceipt(tx) { pdf ->
-                            LabelAndReceiptPrinter.printPdfFile(context, tx.receiptNumber, pdf)
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentCyan)
-                ) {
-                    Icon(Icons.Default.Print, null, tint = BgPrimary, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Print", color = BgPrimary, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { onPrintThermalReceipt(tx) },
+                        border = androidx.compose.foundation.BorderStroke(1.dp, AccentVioletBright),
+                        modifier = Modifier.height(48.dp).testTag("receipt_thermal_print_btn")
+                    ) {
+                        Icon(Icons.Default.Receipt, null, tint = AccentVioletBright, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(strings.printThermal, color = AccentVioletBright, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                    Button(
+                        onClick = {
+                            onPrintReceipt(tx) { pdf ->
+                                LabelAndReceiptPrinter.printPdfFile(context, tx.receiptNumber, pdf)
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentCyan),
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        Icon(Icons.Default.Print, null, tint = BgPrimary, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("PDF", color = BgPrimary, fontWeight = FontWeight.Bold)
+                    }
                 }
             },
             dismissButton = {
@@ -597,9 +628,12 @@ private fun PosPaymentConfirmDialog(
     currency: String,
     cart: List<CartLine>,
     customers: List<com.example.core.database.CustomerEntity>,
+    openSessions: List<com.example.core.database.SessionEntity>,
+    devicesById: Map<Long, com.example.core.database.DeviceEntity>,
     canApplyDiscount: Boolean,
     checkoutInFlight: Boolean,
     onDismiss: () -> Unit,
+    onAttachToSession: (Long) -> Unit,
     onCheckout: (Double, PaymentMethod, Double, Long?) -> Unit
 ) {
     val subtotal = cart.sumOf { it.product.sellingPriceDzd * it.quantity }
@@ -620,16 +654,66 @@ private fun PosPaymentConfirmDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("${cart.sumOf { it.quantity }} item(s) · ${strings.subtotal}: ${ArenaFormatters.formatDzd(subtotal, currency)}", color = TextSecondary)
+                if (openSessions.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = BgSecondary,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, AccentViolet.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Default.Link, null, tint = AccentVioletBright, modifier = Modifier.size(16.dp))
+                                Text(strings.attachToSession, style = MaterialTheme.typography.labelMedium, color = AccentVioletBright)
+                            }
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(openSessions, key = { it.id }) { s ->
+                                    val code = devicesById[s.deviceId]?.code ?: "#${s.deviceId}"
+                                    AssistChip(
+                                        onClick = { onAttachToSession(s.id) },
+                                        label = { Text("$code · ${s.customerNameSnapshot}", maxLines = 1) },
+                                        modifier = Modifier.testTag("attach_cart_session_${s.id}")
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 if (canApplyDiscount) {
                     ArenaTextField(discountText, { discountText = it.filter(Char::isDigit) }, "${strings.discount} ($currency)")
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = method == PaymentMethod.CASH, onClick = { method = PaymentMethod.CASH }, label = { Text(strings.paymentCash) })
-                    FilterChip(selected = method == PaymentMethod.CARD_ELECTRONIC, onClick = { method = PaymentMethod.CARD_ELECTRONIC }, label = { Text(strings.paymentCard) })
+                    FilterChip(
+                        selected = method == PaymentMethod.CASH,
+                        onClick = { method = PaymentMethod.CASH },
+                        label = { Text(strings.paymentCash) },
+                        modifier = Modifier.testTag("pos_pay_cash_chip")
+                    )
+                    FilterChip(
+                        selected = method == PaymentMethod.DEBT,
+                        onClick = { method = PaymentMethod.DEBT },
+                        label = { Text(strings.paymentDebt) },
+                        modifier = Modifier.testTag("pos_pay_debt_chip")
+                    )
+                }
+                if (method == PaymentMethod.DEBT && selectedCustomerId == null) {
+                    Text(
+                        strings.selectCustomerForDebt,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = StatusWarning
+                    )
                 }
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    item { FilterChip(selected = selectedCustomerId == null, onClick = { selectedCustomerId = null }, label = { Text(strings.guest) }) }
-                    items(customers.take(8)) { c ->
+                    if (method != PaymentMethod.DEBT) {
+                        item { FilterChip(selected = selectedCustomerId == null, onClick = { selectedCustomerId = null }, label = { Text(strings.guest) }) }
+                    }
+                    items(customers) { c ->
                         FilterChip(selected = selectedCustomerId == c.id, onClick = { selectedCustomerId = c.id }, label = { Text(c.fullName, maxLines = 1) })
                     }
                 }
@@ -637,14 +721,15 @@ private fun PosPaymentConfirmDialog(
                     ArenaTextField(cashReceivedText, { cashReceivedText = it.filter(Char::isDigit) }, strings.cashReceived)
                     Text("${strings.changeDue}: ${ArenaFormatters.formatDzd(changeDue, currency)}", style = MonoTextStyle.copy(fontSize = 13.sp, color = AccentCyanBright))
                 }
-                Text("${strings.total}: ${ArenaFormatters.formatDzd(total, currency)}", style = MonoTextStyle.copy(fontSize = 18.sp, color = StatusSuccess))
+                Text("${strings.total}: ${ArenaFormatters.formatDzd(total, currency)}", style = MonoTextStyle.copy(fontSize = 18.sp, color = if (method == PaymentMethod.DEBT) StatusWarning else StatusSuccess))
             }
         },
         confirmButton = {
+            val canConfirm = !checkoutInFlight && if (method == PaymentMethod.CASH) received >= total else selectedCustomerId != null
             Button(
-                enabled = !checkoutInFlight && (method != PaymentMethod.CASH || received >= total),
-                onClick = { onCheckout(discount, method, if (method == PaymentMethod.CASH) received else total, selectedCustomerId) },
-                colors = ButtonDefaults.buttonColors(containerColor = StatusSuccess)
+                enabled = canConfirm,
+                onClick = { onCheckout(discount, method, if (method == PaymentMethod.CASH) received else 0.0, selectedCustomerId) },
+                colors = ButtonDefaults.buttonColors(containerColor = if (method == PaymentMethod.DEBT) StatusWarning else StatusSuccess)
             ) { Text(strings.confirm, color = BgPrimary, fontWeight = FontWeight.Bold) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(strings.cancel, color = TextSecondary) } }

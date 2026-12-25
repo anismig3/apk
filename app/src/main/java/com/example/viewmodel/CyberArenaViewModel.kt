@@ -18,12 +18,19 @@ import com.example.core.preferences.ArenaUserPrefs
 import com.example.core.repository.AuthSession
 import com.example.core.repository.CartLine
 import com.example.core.repository.CyberArenaRepository
+import com.example.core.printer.PairedPrinter
+import com.example.core.printer.PrintResult
+import com.example.core.printer.ThermalPrinterManager
 import com.example.core.security.PermissionDeniedException
 import com.example.core.security.PermissionGuard
+import com.example.ui.components.HeadsUpAlertBannerData
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 
 data class ScanFeedbackState(
@@ -56,9 +63,11 @@ data class CyberArenaDataState(
     val zones: List<ZoneEntity> = emptyList(),
     val devices: List<DeviceEntity> = emptyList(),
     val customers: List<CustomerEntity> = emptyList(),
+    val customerDebts: List<CustomerDebtEntity> = emptyList(),
     val sessions: List<SessionEntity> = emptyList(),
     val openSessions: List<SessionEntity> = emptyList(),
     val sessionEvents: List<SessionEventEntity> = emptyList(),
+    val sessionOrders: List<SessionOrderEntity> = emptyList(),
     val reservations: List<ReservationEntity> = emptyList(),
     val categories: List<CategoryEntity> = emptyList(),
     val suppliers: List<SupplierEntity> = emptyList(),
@@ -118,11 +127,35 @@ class CyberArenaViewModel(application: Application) : AndroidViewModel(applicati
     private val _backupFiles = MutableStateFlow<List<File>>(emptyList())
     val backupFiles: StateFlow<List<File>> = _backupFiles.asStateFlow()
 
+    private val _showGuide = MutableStateFlow(false)
+    val showGuide: StateFlow<Boolean> = _showGuide.asStateFlow()
+
+    private val _activeBanner = MutableStateFlow<HeadsUpAlertBannerData?>(null)
+    val activeBanner: StateFlow<HeadsUpAlertBannerData?> = _activeBanner.asStateFlow()
+
+    private var pendingNotificationRoute: AppRoute? = null
+
+    private val _pairedPrinters = MutableStateFlow<List<PairedPrinter>>(emptyList())
+    val pairedPrinters: StateFlow<List<PairedPrinter>> = _pairedPrinters.asStateFlow()
+
+    private val _printerLoading = MutableStateFlow(false)
+    val printerLoading: StateFlow<Boolean> = _printerLoading.asStateFlow()
+
+    private val _isAppLocked = MutableStateFlow(false)
+    val isAppLocked: StateFlow<Boolean> = _isAppLocked.asStateFlow()
+
+    private val _lockErrorTrigger = MutableStateFlow(0)
+    val lockErrorTrigger: StateFlow<Int> = _lockErrorTrigger.asStateFlow()
+
+    private var backgroundedAtMs: Long = 0L
+
     val prefs: StateFlow<ArenaUserPrefs> = prefsStore.prefsFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, ArenaUserPrefs())
 
     private val alertedExpiring = mutableSetOf<Long>()
     private val alertedExpired = mutableSetOf<Long>()
+    private var notificationsInitialized = false
+    private val seenNotificationIds = mutableSetOf<Long>()
 
     private val baseDataA = combine(
         repository.rolesFlow,
@@ -166,8 +199,10 @@ class CyberArenaViewModel(application: Application) : AndroidViewModel(applicati
 
     private val baseDataE = combine(
         repository.unreadNotificationsFlow,
-        repository.auditLogsFlow
-    ) { unread, audits -> unread to audits }
+        repository.auditLogsFlow,
+        repository.customerDebtsFlow,
+        repository.sessionOrdersFlow
+    ) { unread, audits, debts, orders -> listOf(unread, audits, debts, orders) }
 
     @Suppress("UNCHECKED_CAST")
     val dataState: StateFlow<CyberArenaDataState> = combine(
@@ -179,9 +214,11 @@ class CyberArenaViewModel(application: Application) : AndroidViewModel(applicati
             zones = a[2] as List<ZoneEntity>,
             devices = a[3] as List<DeviceEntity>,
             customers = a[4] as List<CustomerEntity>,
+            customerDebts = e[2] as List<CustomerDebtEntity>,
             sessions = b[0] as List<SessionEntity>,
             openSessions = b[1] as List<SessionEntity>,
             sessionEvents = b[2] as List<SessionEventEntity>,
+            sessionOrders = e[3] as List<SessionOrderEntity>,
             reservations = b[3] as List<ReservationEntity>,
             categories = b[4] as List<CategoryEntity>,
             suppliers = c[0] as List<SupplierEntity>,
@@ -194,16 +231,54 @@ class CyberArenaViewModel(application: Application) : AndroidViewModel(applicati
             cashMovements = d[2] as List<CashMovementEntity>,
             maintenanceRecords = d[3] as List<MaintenanceRecordEntity>,
             notifications = d[4] as List<NotificationEntity>,
-            unreadNotifications = e.first,
-            auditLogs = e.second
+            unreadNotifications = e[0] as Int,
+            auditLogs = e[1] as List<AuditLogEntity>
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, CyberArenaDataState())
 
     init {
         viewModelScope.launch {
+            prefsStore.ensureExactSecondDefault()
             repository.initialize()
             refreshBackups()
             _isInitialized.value = true
+            checkAndRunAutoDailyBackup()
+        }
+        // Automatically fire Android floating heads-up notifications for every newly created alert
+        viewModelScope.launch {
+            repository.notificationsFlow.collect { list ->
+                if (!notificationsInitialized) {
+                    seenNotificationIds.addAll(list.map { it.id })
+                    notificationsInitialized = true
+                    return@collect
+                }
+                val fresh = list.filter { !it.isRead && seenNotificationIds.add(it.id) }
+                if (prefs.value.notificationsEnabled) {
+                    val lang = prefs.value.language
+                    fresh.take(3).forEach { n ->
+                        val kind = runCatching { NotificationKind.valueOf(n.kind) }.getOrNull()
+                        ArenaNotificationHelper.showAlert(
+                            context = getApplication(),
+                            notificationId = n.id.toInt() + 5000,
+                            title = n.title,
+                            message = n.message,
+                            kind = kind,
+                            language = lang,
+                            timestampMs = n.createdAt
+                        )
+                    }
+                    fresh.firstOrNull()?.let { latest ->
+                        val kind = runCatching { NotificationKind.valueOf(latest.kind) }.getOrNull()
+                        _activeBanner.value = HeadsUpAlertBannerData(
+                            id = latest.id,
+                            title = latest.title,
+                            message = latest.message,
+                            kind = kind,
+                            timestampMs = latest.createdAt
+                        )
+                    }
+                }
+            }
         }
         // Lightweight wall-clock heartbeat to refresh timestamp-derived timers & fire expiry alerts
         viewModelScope.launch {
@@ -240,13 +315,11 @@ class CyberArenaViewModel(application: Application) : AndroidViewModel(applicati
                 val title = "Session expired: $deviceCode"
                 val msg = "${s.customerNameSnapshot} time has ended."
                 repository.insertSystemNotification(NotificationKind.SESSION_EXPIRED, title, msg, s.id)
-                ArenaNotificationHelper.showAlert(getApplication(), s.id.toInt() + 1000, title, msg)
             } else if (snap.isExpiringSoon && alertedExpiring.add(s.id)) {
                 val mins = ((snap.remainingMillis ?: 0L) / 60_000L) + 1
                 val title = "Low time: $deviceCode"
                 val msg = "${s.customerNameSnapshot} has ~$mins min remaining."
                 repository.insertSystemNotification(NotificationKind.SESSION_EXPIRING, title, msg, s.id)
-                ArenaNotificationHelper.showAlert(getApplication(), s.id.toInt() + 2000, title, msg)
             }
         }
     }
@@ -296,6 +369,8 @@ class CyberArenaViewModel(application: Application) : AndroidViewModel(applicati
             } catch (e: Exception) {
                 _snackbarMessage.value = when (e.message) {
                     "OVERLAP" -> strings().overlapBlocked
+                    "OVERPAY" -> strings().debtOverpaymentBlocked
+                    "DEBT_NEEDS_CUSTOMER" -> strings().selectCustomerForDebt
                     else -> e.message ?: "Operation failed"
                 }
             }
@@ -311,9 +386,22 @@ class CyberArenaViewModel(application: Application) : AndroidViewModel(applicati
                 _snackbarMessage.value = strings().invalidCredentials
             } else {
                 _authSession.value = session
-                _currentRoute.value = AppRoute.HOME
+                _currentRoute.value = pendingNotificationRoute ?: AppRoute.HOME
+                pendingNotificationRoute = null
+                if (!prefs.value.hasSeenGuide) {
+                    _showGuide.value = true
+                }
             }
         }
+    }
+
+    fun openGuide() {
+        _showGuide.value = true
+    }
+
+    fun dismissGuide() {
+        _showGuide.value = false
+        viewModelScope.launch { prefsStore.setHasSeenGuide(true) }
     }
 
     fun logout() {
@@ -382,16 +470,58 @@ class CyberArenaViewModel(application: Application) : AndroidViewModel(applicati
         _snackbarMessage.value = "+${extraMinutes} min"
     }
 
-    fun endAndPaySession(sessionId: Long, discountDzd: Double, paymentMethod: PaymentMethod) = runProtected { actor ->
-        val total = repository.endAndPaySession(
+    fun endAndPaySession(
+        sessionId: Long,
+        discountDzd: Double,
+        paymentMethod: PaymentMethod,
+        printThermal: Boolean = false,
+        debtCustomerId: Long? = null
+    ) = runProtected { actor ->
+        val tx = repository.endAndPaySession(
             actor = actor,
             sessionId = sessionId,
             rounding = prefs.value.rounding,
             minChargeDzd = prefs.value.minimumChargeDzd,
             discountDzd = discountDzd,
-            paymentMethod = paymentMethod
+            paymentMethod = paymentMethod,
+            debtCustomerId = debtCustomerId
         )
-        _snackbarMessage.value = "${strings().checkout}: ${total.toInt()} ${prefs.value.currency}"
+        if (tx != null) {
+            val formatted = com.example.core.localization.ArenaFormatters.formatExactDzd(tx.totalDzd, prefs.value.currency)
+            _snackbarMessage.value = "${strings().paymentMethodLabel(tx.paymentMethod)}: $formatted"
+            if (printThermal) printThermalTransaction(tx)
+        } else {
+            _snackbarMessage.value = strings().checkout
+        }
+    }
+
+    fun addOrderToSession(sessionId: Long, productId: Long, quantity: Int) = runProtected { actor ->
+        repository.addOrderToSession(actor, sessionId, productId, quantity)
+        _snackbarMessage.value = strings().orderAddedToSession
+    }
+
+    fun removeSessionOrder(orderId: Long) = runProtected { actor ->
+        repository.removeSessionOrder(actor, orderId)
+        _snackbarMessage.value = strings().orderRemoved
+    }
+
+    fun transferSessionDevice(sessionId: Long, targetDeviceId: Long) = runProtected { actor ->
+        repository.transferSessionDevice(
+            actor = actor,
+            sessionId = sessionId,
+            targetDeviceId = targetDeviceId,
+            rounding = prefs.value.rounding,
+            minChargeDzd = prefs.value.minimumChargeDzd
+        )
+        _snackbarMessage.value = strings().sessionTransferred
+    }
+
+    fun attachCartToSession(sessionId: Long) = runProtected { actor ->
+        if (_cart.value.isEmpty()) return@runProtected
+        repository.attachCartToSession(actor, sessionId, _cart.value)
+        _cart.value = emptyList()
+        activeCartOperationToken = UUID.randomUUID().toString()
+        _snackbarMessage.value = strings().orderAddedToSession
     }
 
     // --- POS Cart & Barcode Scanning ---
@@ -550,10 +680,28 @@ class CyberArenaViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    // --- Customers ---
+    // --- Customers & Debts ---
     fun saveCustomer(existingId: Long?, fullName: String, phone: String, notes: String) = runProtected { actor ->
         repository.saveCustomer(actor, existingId, fullName, phone, notes)
         _snackbarMessage.value = strings().save
+    }
+
+    fun recordCustomerDebt(customerId: Long, amountDzd: Double, note: String) = runProtected { actor ->
+        if (amountDzd <= 0.0) {
+            _snackbarMessage.value = strings().debtAmountInvalid
+            return@runProtected
+        }
+        repository.recordCustomerDebt(actor, customerId, amountDzd, note)
+        _snackbarMessage.value = strings().debtRecorded
+    }
+
+    fun recordCustomerDebtPayment(customerId: Long, amountDzd: Double, paymentMethod: PaymentMethod, note: String) = runProtected { actor ->
+        if (amountDzd <= 0.0) {
+            _snackbarMessage.value = strings().debtAmountInvalid
+            return@runProtected
+        }
+        repository.recordCustomerDebtPayment(actor, customerId, amountDzd, paymentMethod, note)
+        _snackbarMessage.value = strings().debtPaymentRecorded
     }
 
     // --- Inventory ---
@@ -618,6 +766,11 @@ class CyberArenaViewModel(application: Application) : AndroidViewModel(applicati
         repository.toggleEmployeeActive(actor, userId, active)
     }
 
+    fun deleteEmployee(userId: Long) = runProtected { actor ->
+        repository.deleteEmployee(actor, userId)
+        _snackbarMessage.value = strings().employeeDeleted
+    }
+
     // --- Maintenance ---
     fun logMaintenance(deviceId: Long, title: String, description: String, costDzd: Double) = runProtected { actor ->
         repository.logMaintenance(actor, deviceId, title, description, costDzd)
@@ -631,6 +784,43 @@ class CyberArenaViewModel(application: Application) : AndroidViewModel(applicati
     // --- Notifications ---
     fun markNotificationRead(id: Long) = viewModelScope.launch { repository.markNotificationRead(id) }
     fun markAllNotificationsRead() = viewModelScope.launch { repository.markAllNotificationsRead() }
+
+    fun dismissBanner() {
+        _activeBanner.value = null
+    }
+
+    fun handleNotificationRoute(routeName: String?) {
+        if (routeName.isNullOrBlank()) return
+        val target = runCatching { AppRoute.valueOf(routeName) }.getOrNull() ?: AppRoute.NOTIFICATIONS
+        if (_authSession.value != null) {
+            _currentRoute.value = target
+        } else {
+            pendingNotificationRoute = target
+        }
+    }
+
+    fun sendTestPopupNotification() {
+        val s = strings()
+        val lang = prefs.value.language
+        val now = System.currentTimeMillis()
+        _activeBanner.value = HeadsUpAlertBannerData(
+            id = now,
+            title = s.testNotificationTitle,
+            message = s.testNotificationBody,
+            kind = null,
+            timestampMs = now
+        )
+        val posted = ArenaNotificationHelper.showAlert(
+            context = getApplication(),
+            notificationId = 999001,
+            title = s.testNotificationTitle,
+            message = s.testNotificationBody,
+            kind = null,
+            language = lang,
+            timestampMs = now
+        )
+        _snackbarMessage.value = if (posted) s.testNotificationSent else s.notificationPermissionDenied
+    }
 
     // --- Exports & Backups ---
     fun exportCsv(onReady: (ExportResult) -> Unit) = runProtected {
@@ -688,6 +878,129 @@ class CyberArenaViewModel(application: Application) : AndroidViewModel(applicati
         _preselectedDeviceForSession.value = null
         alertedExpired.clear()
         alertedExpiring.clear()
+        seenNotificationIds.clear()
         _snackbarMessage.value = strings().wipeDone
+    }
+
+    // --- Thermal Bluetooth Printer ---
+    fun refreshPairedPrinters() {
+        val (err, list) = ThermalPrinterManager.listPairedPrinters(getApplication())
+        _pairedPrinters.value = list
+        when (err) {
+            "PERMISSION" -> _snackbarMessage.value = strings().printerPermissionNeeded
+            "BT_OFF" -> _snackbarMessage.value = strings().bluetoothOff
+        }
+    }
+
+    fun selectPrinter(printer: PairedPrinter) {
+        viewModelScope.launch {
+            prefsStore.savePrinter(printer.name, printer.address, prefs.value.printerPaperWidthMm)
+            _snackbarMessage.value = "${printer.name} (${strings().printerConnected})"
+        }
+    }
+
+    fun setPrinterPaperWidth(widthMm: Int) {
+        viewModelScope.launch { prefsStore.setPrinterPaperWidth(widthMm) }
+    }
+
+    fun testThermalPrint() {
+        val p = prefs.value
+        if (p.printerAddress.isBlank()) {
+            _snackbarMessage.value = strings().printerNotSelected
+            return
+        }
+        viewModelScope.launch {
+            _printerLoading.value = true
+            val receipt = ThermalPrinterManager.buildTestReceipt(p.businessName, p.printerPaperWidthMm, p.language)
+            val res = ThermalPrinterManager.printReceipt(getApplication(), p.printerAddress, p.printerPaperWidthMm, receipt, p.language)
+            _printerLoading.value = false
+            handlePrintResult(res)
+        }
+    }
+
+    fun printThermalTransaction(tx: TransactionEntity) {
+        val p = prefs.value
+        if (p.printerAddress.isBlank()) {
+            _snackbarMessage.value = strings().printerNotSelected
+            return
+        }
+        viewModelScope.launch {
+            _printerLoading.value = true
+            val items = dataState.value.transactionItems.filter { it.transactionId == tx.id }
+            val receipt = ThermalPrinterManager.buildPosReceipt(p.businessName, p.currency, p.language, tx, items)
+            val res = ThermalPrinterManager.printReceipt(getApplication(), p.printerAddress, p.printerPaperWidthMm, receipt, p.language)
+            _printerLoading.value = false
+            handlePrintResult(res)
+        }
+    }
+
+    private fun handlePrintResult(result: PrintResult) {
+        _snackbarMessage.value = when (result) {
+            PrintResult.Success -> strings().printSuccess
+            is PrintResult.Error -> when (result.reasonKey) {
+                "NO_PRINTER" -> strings().printerNotSelected
+                "PERMISSION" -> strings().printerPermissionNeeded
+                "BT_OFF" -> strings().bluetoothOff
+                else -> strings().printFailed
+            }
+        }
+    }
+
+    // --- Auto Daily Backup ---
+    fun setAutoBackupEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setAutoBackupEnabled(enabled)
+            if (enabled) checkAndRunAutoDailyBackup()
+        }
+    }
+
+    fun checkAndRunAutoDailyBackup() {
+        viewModelScope.launch {
+            val current = prefsStore.prefsFlow.first()
+            if (!current.autoBackupEnabled) return@launch
+            val today = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
+            if (current.lastAutoBackupDay == today) return@launch
+            runCatching {
+                ExportManager.createAutoDailyBackup(getApplication(), db, today)
+                prefsStore.setLastAutoBackupDay(today)
+                refreshBackups()
+            }
+        }
+    }
+
+    // --- Optional PIN App Lock ---
+    fun setAppLockSettings(enabled: Boolean, timeoutSec: Int) {
+        viewModelScope.launch {
+            prefsStore.setAppLockSettings(enabled, timeoutSec)
+        }
+    }
+
+    fun onAppBackgrounded() {
+        backgroundedAtMs = System.currentTimeMillis()
+    }
+
+    fun onAppForegrounded() {
+        val p = prefs.value
+        if (p.appLockEnabled && _authSession.value != null && backgroundedAtMs > 0L) {
+            val awaySec = (System.currentTimeMillis() - backgroundedAtMs) / 1000L
+            if (awaySec >= p.appLockTimeoutSec) {
+                _isAppLocked.value = true
+            }
+        }
+        backgroundedAtMs = 0L
+        checkAndRunAutoDailyBackup()
+    }
+
+    fun unlockAppWithPin(pin: String) {
+        viewModelScope.launch {
+            val session = repository.loginWithPin(pin)
+            if (session == null) {
+                _lockErrorTrigger.value = _lockErrorTrigger.value + 1
+                _snackbarMessage.value = strings().invalidCredentials
+            } else {
+                _authSession.value = session
+                _isAppLocked.value = false
+            }
+        }
     }
 }

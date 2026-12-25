@@ -5,6 +5,10 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
@@ -19,12 +23,18 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.export.ExportManager
 import com.example.core.localization.LocalizationProvider
 import com.example.core.model.PermissionCode
+import com.example.core.notifications.ArenaNotificationHelper
+import com.example.core.printer.ThermalPrinterManager
 import com.example.features.audit.AuditLogsScreen
 import com.example.features.audit.NotificationsScreen
+import com.example.features.auth.AppLockOverlay
 import com.example.features.auth.LoginScreen
 import com.example.features.cashier.CashierScreen
 import com.example.features.customers.CustomersScreen
@@ -32,6 +42,7 @@ import com.example.features.dashboard.DashboardScreen
 import com.example.features.devices.DevicesScreen
 import com.example.features.employees.EmployeesScreen
 import com.example.features.finance.FinanceScreen
+import com.example.features.guide.AppGuideOverlay
 import com.example.features.inventory.InventoryScreen
 import com.example.features.maintenance.MaintenanceScreen
 import com.example.features.more.MoreMenuScreen
@@ -39,6 +50,7 @@ import com.example.features.reports.ReportsScreen
 import com.example.features.reservations.ReservationsScreen
 import com.example.features.sessions.SessionsScreen
 import com.example.features.settings.SettingsScreen
+import com.example.ui.components.ArenaHeadsUpBanner
 import com.example.ui.theme.*
 import com.example.viewmodel.AppRoute
 import com.example.viewmodel.CyberArenaViewModel
@@ -61,10 +73,36 @@ fun CyberArenaApp(viewModel: CyberArenaViewModel) {
     val checkoutInFlight by viewModel.checkoutInFlight.collectAsStateWithLifecycle()
     val preselectedDevice by viewModel.preselectedDeviceForSession.collectAsStateWithLifecycle()
     val backupFiles by viewModel.backupFiles.collectAsStateWithLifecycle()
+    val showGuide by viewModel.showGuide.collectAsStateWithLifecycle()
+    val activeBanner by viewModel.activeBanner.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
+    val pairedPrinters by viewModel.pairedPrinters.collectAsStateWithLifecycle()
+    val printerLoading by viewModel.printerLoading.collectAsStateWithLifecycle()
+    val isAppLocked by viewModel.isAppLocked.collectAsStateWithLifecycle()
+    val lockErrorTrigger by viewModel.lockErrorTrigger.collectAsStateWithLifecycle()
+
+    var openCustomersOnDebtors by remember { mutableStateOf(false) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> viewModel.onAppBackgrounded()
+                Lifecycle.Event.ON_START -> viewModel.onAppForegrounded()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(route) {
-        if (route == AppRoute.SETTINGS) viewModel.refreshBackups()
+        if (route == AppRoute.SETTINGS) {
+            viewModel.refreshBackups()
+            if (ThermalPrinterManager.hasBluetoothPermission(context)) {
+                viewModel.refreshPairedPrinters()
+            }
+        }
     }
 
     val strings = remember(prefs.language) { LocalizationProvider.get(prefs.language) }
@@ -73,11 +111,25 @@ fun CyberArenaApp(viewModel: CyberArenaViewModel) {
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) viewModel.sendTestPopupNotification()
+    }
+
+    val initialNotifPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
     ) { /* handled gracefully */ }
+
+    val btPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) viewModel.refreshPairedPrinters()
+    }
 
     LaunchedEffect(auth) {
         if (auth != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            if (!ArenaNotificationHelper.hasNotificationPermission(context)) {
+                initialNotifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
         }
     }
 
@@ -226,7 +278,10 @@ fun CyberArenaApp(viewModel: CyberArenaViewModel) {
                                             onStartSession = viewModel::startSession,
                                             onTogglePause = viewModel::togglePauseSession,
                                             onExtendSession = viewModel::extendSession,
-                                            onEndAndPay = viewModel::endAndPaySession
+                                            onEndAndPay = viewModel::endAndPaySession,
+                                            onAddOrder = viewModel::addOrderToSession,
+                                            onRemoveOrder = viewModel::removeSessionOrder,
+                                            onTransferDevice = viewModel::transferSessionDevice
                                         )
                                         AppRoute.CASHIER -> CashierScreen(
                                             strings = strings,
@@ -249,22 +304,35 @@ fun CyberArenaApp(viewModel: CyberArenaViewModel) {
                                             onCancelSaleWithReason = viewModel::cancelSaleWithReason,
                                             onCheckout = viewModel::checkoutCart,
                                             onDismissReceipt = viewModel::clearReceipt,
-                                            onPrintReceipt = viewModel::printReceiptPdf
+                                            onPrintReceipt = viewModel::printReceiptPdf,
+                                            onAttachCartToSession = viewModel::attachCartToSession,
+                                            onPrintThermalReceipt = viewModel::printThermalTransaction
                                         )
                                         AppRoute.MORE -> MoreMenuScreen(
                                             strings = strings,
                                             auth = activeAuth,
                                             unreadAlerts = data.unreadNotifications,
                                             lowStockCount = data.products.count { it.quantity <= it.minStock },
-                                            onNavigate = viewModel::navigateTo,
+                                            debtorsCount = data.customers.count { it.debtBalanceDzd > 0.01 },
+                                            onNavigate = { target ->
+                                                if (target == AppRoute.CUSTOMERS) openCustomersOnDebtors = false
+                                                viewModel.navigateTo(target)
+                                            },
+                                            onOpenDebts = {
+                                                openCustomersOnDebtors = true
+                                                viewModel.navigateTo(AppRoute.CUSTOMERS)
+                                            },
                                             onLogout = viewModel::logout
                                         )
                                         AppRoute.CUSTOMERS -> CustomersScreen(
                                             strings = strings,
                                             currency = prefs.currency,
                                             data = data,
+                                            initialFilterDebtors = openCustomersOnDebtors,
                                             onBack = viewModel::navigateBack,
-                                            onSaveCustomer = viewModel::saveCustomer
+                                            onSaveCustomer = viewModel::saveCustomer,
+                                            onAddDebt = viewModel::recordCustomerDebt,
+                                            onPayDebt = viewModel::recordCustomerDebtPayment
                                         )
                                         AppRoute.INVENTORY -> InventoryScreen(
                                             strings = strings,
@@ -297,11 +365,13 @@ fun CyberArenaApp(viewModel: CyberArenaViewModel) {
                                             strings = strings,
                                             currency = prefs.currency,
                                             data = data,
+                                            currentUserId = activeAuth.user.id,
                                             canManage = viewModel.canDo(PermissionCode.MANAGE_EMPLOYEES),
                                             onBack = viewModel::navigateBack,
                                             onAddEmployee = viewModel::addEmployee,
                                             onUpdatePin = viewModel::updateEmployeePin,
-                                            onToggleActive = viewModel::toggleEmployeeActive
+                                            onToggleActive = viewModel::toggleEmployeeActive,
+                                            onDeleteEmployee = viewModel::deleteEmployee
                                         )
                                         AppRoute.MAINTENANCE -> MaintenanceScreen(
                                             strings = strings,
@@ -315,6 +385,7 @@ fun CyberArenaApp(viewModel: CyberArenaViewModel) {
                                             strings = strings,
                                             currency = prefs.currency,
                                             data = data,
+                                            nowMs = nowMs,
                                             onBack = viewModel::navigateBack,
                                             onExportCsv = { viewModel.exportCsv { ExportManager.shareFile(context, it) } },
                                             onExportPdf = { viewModel.exportPdf { ExportManager.shareFile(context, it) } }
@@ -324,12 +395,38 @@ fun CyberArenaApp(viewModel: CyberArenaViewModel) {
                                             prefs = prefs,
                                             canManageData = viewModel.canDo(PermissionCode.BACKUP_RESTORE),
                                             backupFiles = backupFiles,
+                                            pairedPrinters = pairedPrinters,
+                                            printerLoading = printerLoading,
                                             onBack = viewModel::navigateBack,
                                             onLanguageChange = viewModel::setLanguage,
                                             onSaveSettings = viewModel::saveSettings,
                                             onBackup = { viewModel.createBackup { ExportManager.shareFile(context, it) } },
                                             onRestoreBackup = viewModel::restoreFromBackup,
-                                            onWipeAllData = viewModel::wipeAllData
+                                            onWipeAllData = viewModel::wipeAllData,
+                                            onOpenGuide = viewModel::openGuide,
+                                            onTestNotification = {
+                                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                                    !ArenaNotificationHelper.hasNotificationPermission(context)
+                                                ) {
+                                                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                                } else {
+                                                    viewModel.sendTestPopupNotification()
+                                                }
+                                            },
+                                            onRefreshPrinters = {
+                                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                                                    !ThermalPrinterManager.hasBluetoothPermission(context)
+                                                ) {
+                                                    btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                                                } else {
+                                                    viewModel.refreshPairedPrinters()
+                                                }
+                                            },
+                                            onSelectPrinter = viewModel::selectPrinter,
+                                            onPaperWidthChange = viewModel::setPrinterPaperWidth,
+                                            onTestThermalPrint = viewModel::testThermalPrint,
+                                            onAutoBackupToggle = viewModel::setAutoBackupEnabled,
+                                            onAppLockChange = viewModel::setAppLockSettings
                                         )
                                         AppRoute.NOTIFICATIONS -> NotificationsScreen(
                                             strings = strings,
@@ -355,6 +452,46 @@ fun CyberArenaApp(viewModel: CyberArenaViewModel) {
                     SnackbarHost(
                         hostState = snackbarHostState,
                         modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp)
+                    )
+                }
+
+                // Animated interactive app walkthrough overlay shown after login (and replayable in Settings)
+                AnimatedVisibility(
+                    visible = activeAuth != null && showGuide,
+                    enter = fadeIn() + scaleIn(initialScale = 0.94f),
+                    exit = fadeOut()
+                ) {
+                    AppGuideOverlay(
+                        language = prefs.language,
+                        currency = prefs.currency,
+                        onFinish = viewModel::dismissGuide
+                    )
+                }
+
+                // Branded floating animated heads-up notification banner
+                ArenaHeadsUpBanner(
+                    alert = activeBanner,
+                    language = prefs.language,
+                    onOpenRoute = { target ->
+                        if (activeAuth != null) {
+                            viewModel.navigateTo(target)
+                        }
+                    },
+                    onDismiss = viewModel::dismissBanner,
+                    modifier = Modifier.align(Alignment.TopCenter)
+                )
+
+                // Optional PIN App Lock overlay shown on resume when enabled in Settings
+                AnimatedVisibility(
+                    visible = activeAuth != null && isAppLocked,
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    AppLockOverlay(
+                        strings = strings,
+                        businessName = prefs.businessName,
+                        errorTrigger = lockErrorTrigger,
+                        onUnlockPin = viewModel::unlockAppWithPin
                     )
                 }
             }

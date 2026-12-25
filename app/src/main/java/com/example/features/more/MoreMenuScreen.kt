@@ -25,11 +25,12 @@ import com.example.ui.theme.*
 import com.example.viewmodel.AppRoute
 
 private data class MenuModuleItem(
-    val route: AppRoute,
+    val key: String,
     val label: String,
     val icon: ImageVector,
     val color: Color,
-    val badge: String? = null
+    val badge: String? = null,
+    val onClick: () -> Unit
 )
 
 @Composable
@@ -38,20 +39,23 @@ fun MoreMenuScreen(
     auth: AuthSession,
     unreadAlerts: Int,
     lowStockCount: Int,
+    debtorsCount: Int = 0,
     onNavigate: (AppRoute) -> Unit,
+    onOpenDebts: () -> Unit,
     onLogout: () -> Unit
 ) {
     val modules = listOf(
-        MenuModuleItem(AppRoute.CUSTOMERS, strings.customers, Icons.Default.People, AccentCyanBright),
-        MenuModuleItem(AppRoute.INVENTORY, strings.inventory, Icons.Default.Inventory2, StatusWarning, badge = if (lowStockCount > 0) "$lowStockCount" else null),
-        MenuModuleItem(AppRoute.FINANCE, strings.finance, Icons.Default.AccountBalanceWallet, StatusSuccess),
-        MenuModuleItem(AppRoute.RESERVATIONS, strings.reservations, Icons.Default.EventAvailable, AccentVioletBright),
-        MenuModuleItem(AppRoute.EMPLOYEES, strings.employees, Icons.Default.Badge, AccentCyan),
-        MenuModuleItem(AppRoute.MAINTENANCE, strings.maintenance, Icons.Default.Build, StatusWarning),
-        MenuModuleItem(AppRoute.REPORTS, strings.reports, Icons.Default.Assessment, AccentVioletBright),
-        MenuModuleItem(AppRoute.NOTIFICATIONS, strings.notifications, Icons.Default.Notifications, StatusDanger, badge = if (unreadAlerts > 0) "$unreadAlerts" else null),
-        MenuModuleItem(AppRoute.AUDIT_LOGS, strings.auditLogs, Icons.Default.Security, TextSecondary),
-        MenuModuleItem(AppRoute.SETTINGS, strings.settings, Icons.Default.Settings, AccentCyanBright)
+        MenuModuleItem("customers", strings.customers, Icons.Default.People, AccentCyanBright) { onNavigate(AppRoute.CUSTOMERS) },
+        MenuModuleItem("debts", strings.debts, Icons.Default.AccountBalanceWallet, StatusDanger, badge = if (debtorsCount > 0) "$debtorsCount" else null) { onOpenDebts() },
+        MenuModuleItem("inventory", strings.inventory, Icons.Default.Inventory2, StatusWarning, badge = if (lowStockCount > 0) "$lowStockCount" else null) { onNavigate(AppRoute.INVENTORY) },
+        MenuModuleItem("finance", strings.finance, Icons.Default.Payments, StatusSuccess) { onNavigate(AppRoute.FINANCE) },
+        MenuModuleItem("reservations", strings.reservations, Icons.Default.EventAvailable, AccentVioletBright) { onNavigate(AppRoute.RESERVATIONS) },
+        MenuModuleItem("employees", strings.employees, Icons.Default.Badge, AccentCyan) { onNavigate(AppRoute.EMPLOYEES) },
+        MenuModuleItem("maintenance", strings.maintenance, Icons.Default.Build, StatusWarning) { onNavigate(AppRoute.MAINTENANCE) },
+        MenuModuleItem("reports", strings.reports, Icons.Default.Assessment, AccentVioletBright) { onNavigate(AppRoute.REPORTS) },
+        MenuModuleItem("notifications", strings.notifications, Icons.Default.Notifications, StatusDanger, badge = if (unreadAlerts > 0) "$unreadAlerts" else null) { onNavigate(AppRoute.NOTIFICATIONS) },
+        MenuModuleItem("audit_logs", strings.auditLogs, Icons.Default.Security, TextSecondary) { onNavigate(AppRoute.AUDIT_LOGS) },
+        MenuModuleItem("settings", strings.settings, Icons.Default.Settings, AccentCyanBright) { onNavigate(AppRoute.SETTINGS) }
     )
 
     LazyColumn(
@@ -81,8 +85,8 @@ fun MoreMenuScreen(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 pair.forEach { mod ->
                     ArenaCard(
-                        modifier = Modifier.weight(1f).testTag("more_tile_${mod.route.name.lowercase()}"),
-                        onClick = { onNavigate(mod.route) },
+                        modifier = Modifier.weight(1f).testTag("more_tile_${mod.key}"),
+                        onClick = mod.onClick,
                         borderColor = mod.color.copy(alpha = 0.25f)
                     ) {
                         Row(

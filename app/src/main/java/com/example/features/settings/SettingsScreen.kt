@@ -24,6 +24,7 @@ import com.example.core.localization.ArenaFormatters
 import com.example.core.model.AppLanguage
 import com.example.core.model.BillingRounding
 import com.example.core.preferences.ArenaUserPrefs
+import com.example.core.printer.PairedPrinter
 import com.example.ui.components.*
 import com.example.ui.theme.*
 import java.io.File
@@ -34,12 +35,22 @@ fun SettingsScreen(
     prefs: ArenaUserPrefs,
     canManageData: Boolean,
     backupFiles: List<File>,
+    pairedPrinters: List<PairedPrinter>,
+    printerLoading: Boolean,
     onBack: () -> Unit,
     onLanguageChange: (AppLanguage) -> Unit,
     onSaveSettings: (String, String, BillingRounding, Double, Boolean) -> Unit,
     onBackup: () -> Unit,
     onRestoreBackup: (File?) -> Unit,
-    onWipeAllData: () -> Unit
+    onWipeAllData: () -> Unit,
+    onOpenGuide: () -> Unit,
+    onTestNotification: () -> Unit,
+    onRefreshPrinters: () -> Unit,
+    onSelectPrinter: (PairedPrinter) -> Unit,
+    onPaperWidthChange: (Int) -> Unit,
+    onTestThermalPrint: () -> Unit,
+    onAutoBackupToggle: (Boolean) -> Unit,
+    onAppLockChange: (Boolean, Int) -> Unit
 ) {
     var businessName by remember(prefs.businessName) { mutableStateOf(prefs.businessName) }
     var currency by remember(prefs.currency) { mutableStateOf(prefs.currency) }
@@ -76,6 +87,53 @@ fun SettingsScreen(
                 }
             }
 
+            // Replay Interactive App Guide
+            item {
+                val guideTitle = when (strings.language) {
+                    AppLanguage.AR -> "دليل التطبيق التفاعلي"
+                    AppLanguage.FR -> "Guide interactif"
+                    AppLanguage.EN -> "Interactive App Guide"
+                }
+                val guideDesc = when (strings.language) {
+                    AppLanguage.AR -> "أعد مشاهدة الشرح المتحرك لكل صفحات التطبيق"
+                    AppLanguage.FR -> "Revoir la présentation animée de chaque écran"
+                    AppLanguage.EN -> "Replay the animated walkthrough of every page"
+                }
+                val guideBtn = when (strings.language) {
+                    AppLanguage.AR -> "عرض الجولة"
+                    AppLanguage.FR -> "Lancer"
+                    AppLanguage.EN -> "Open Tour"
+                }
+                ArenaCard(borderColor = AccentViolet.copy(alpha = 0.45f)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = AccentCyanBright)
+                            Column {
+                                Text(guideTitle, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                                Text(guideDesc, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            onClick = onOpenGuide,
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentViolet),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.height(48.dp).testTag("replay_guide_button")
+                        ) {
+                            Text(guideBtn, color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
             // Business Profile & Billing Rules
             item {
                 ArenaCard {
@@ -91,13 +149,32 @@ fun SettingsScreen(
                     Text(strings.billingRounding, style = MaterialTheme.typography.labelMedium, color = TextSecondary)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(BillingRounding.entries) { r ->
-                            FilterChip(selected = rounding == r, onClick = { rounding = r }, label = { Text(r.label) })
+                            FilterChip(
+                                selected = rounding == r,
+                                onClick = { rounding = r },
+                                label = { Text(strings.billingRoundingLabel(r)) }
+                            )
                         }
                     }
                     Spacer(Modifier.height(8.dp))
                     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(strings.notifications, color = TextPrimary)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(strings.notifications, color = TextPrimary)
+                            Text(strings.notificationsPopupDesc, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                        }
+                        Spacer(Modifier.width(8.dp))
                         Switch(checked = notifsEnabled, onCheckedChange = { notifsEnabled = it })
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = onTestNotification,
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("test_popup_notification_button"),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, AccentCyanBright.copy(alpha = 0.65f))
+                    ) {
+                        Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = AccentCyanBright, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(strings.testNotification, color = AccentCyanBright, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     }
                     Spacer(Modifier.height(10.dp))
                     Button(
@@ -114,6 +191,189 @@ fun SettingsScreen(
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = AccentViolet)
                     ) { Text(strings.save) }
+                }
+            }
+
+            // Bluetooth Thermal Printer (58mm / 80mm ESC/POS)
+            item {
+                ArenaCard(borderColor = AccentCyan.copy(alpha = 0.4f)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.Print, contentDescription = null, tint = AccentCyanBright)
+                            Column {
+                                Text(strings.thermalPrinter, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                                Text(
+                                    text = if (prefs.printerName.isNotBlank()) "${prefs.printerName} (${prefs.printerPaperWidthMm}mm)"
+                                    else strings.printerNotSelected,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (prefs.printerName.isNotBlank()) StatusSuccess else TextMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        if (prefs.printerAddress.isNotBlank()) {
+                            StatusPill(strings.printerConnected, StatusSuccess)
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    Text(strings.paperWidth, style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+                    Spacer(Modifier.height(4.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(58, 80).forEach { w ->
+                            FilterChip(
+                                selected = prefs.printerPaperWidthMm == w,
+                                onClick = { onPaperWidthChange(w) },
+                                label = { Text("${w}mm") },
+                                modifier = Modifier.testTag("paper_width_${w}mm")
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = onRefreshPrinters,
+                            modifier = Modifier.weight(1f).height(48.dp).testTag("refresh_printers_btn"),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, AccentCyanBright.copy(alpha = 0.6f))
+                        ) {
+                            Icon(Icons.Default.BluetoothSearching, null, tint = AccentCyanBright, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(strings.refreshDevices, color = AccentCyanBright, fontSize = 12.sp, maxLines = 1)
+                        }
+                        Button(
+                            onClick = onTestThermalPrint,
+                            enabled = !printerLoading && prefs.printerAddress.isNotBlank(),
+                            modifier = Modifier.weight(1f).height(48.dp).testTag("test_thermal_print_btn"),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentViolet)
+                        ) {
+                            if (printerLoading) {
+                                CircularProgressIndicator(color = TextPrimary, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                            } else {
+                                Icon(Icons.Default.ReceiptLong, null, tint = TextPrimary, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(strings.testPrint, color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
+                        }
+                    }
+
+                    if (pairedPrinters.isNotEmpty()) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(strings.pairedPrinters, style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+                        Spacer(Modifier.height(6.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            pairedPrinters.forEach { printer ->
+                                val isSelected = prefs.printerAddress == printer.address
+                                Surface(
+                                    onClick = { onSelectPrinter(printer) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (isSelected) AccentVioletSoft else BgSecondary,
+                                    border = BorderStroke(1.dp, if (isSelected) AccentCyanBright else BorderSubtle),
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(printer.name, style = MaterialTheme.typography.bodyMedium, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                                            Text(ArenaFormatters.ltr(printer.address), style = MonoTextStyle.copy(fontSize = 10.sp, color = TextMuted))
+                                        }
+                                        Icon(
+                                            if (isSelected) Icons.Default.CheckCircle else Icons.Default.Bluetooth,
+                                            contentDescription = null,
+                                            tint = if (isSelected) StatusSuccess else AccentCyanBright,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Spacer(Modifier.height(6.dp))
+                        Text(strings.noPairedPrinters, style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                    }
+                }
+            }
+
+            // Auto-Backup & Optional App Lock
+            item {
+                ArenaCard(borderColor = AccentViolet.copy(alpha = 0.45f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Default.Shield, contentDescription = null, tint = AccentVioletBright)
+                        Text(strings.securityAndBackup, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(strings.autoBackupDaily, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                            Text(strings.autoBackupDesc, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                            if (prefs.lastAutoBackupDay.isNotBlank()) {
+                                Text(
+                                    "${strings.lastAutoBackupLabel}: ${ArenaFormatters.ltr(prefs.lastAutoBackupDay)}",
+                                    style = MonoTextStyle.copy(fontSize = 10.sp, color = StatusSuccess)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Switch(
+                            checked = prefs.autoBackupEnabled,
+                            onCheckedChange = onAutoBackupToggle,
+                            modifier = Modifier.testTag("auto_backup_switch")
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    HorizontalDivider(color = BorderSubtle)
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(strings.appLockTitle, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                            Text(strings.appLockDesc, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Switch(
+                            checked = prefs.appLockEnabled,
+                            onCheckedChange = { enabled -> onAppLockChange(enabled, prefs.appLockTimeoutSec) },
+                            modifier = Modifier.testTag("app_lock_switch")
+                        )
+                    }
+                    if (prefs.appLockEnabled) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(
+                                0 to strings.lockImmediate,
+                                60 to strings.lock1Min,
+                                300 to strings.lock5Min
+                            ).forEach { (sec, label) ->
+                                FilterChip(
+                                    selected = prefs.appLockTimeoutSec == sec,
+                                    onClick = { onAppLockChange(true, sec) },
+                                    label = { Text(label) },
+                                    modifier = Modifier.testTag("lock_timeout_${sec}")
+                                )
+                            }
+                        }
+                    }
                 }
             }
 

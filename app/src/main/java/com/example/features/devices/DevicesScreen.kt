@@ -241,7 +241,10 @@ fun DevicesScreen(
                                             )
                                         }
                                         Text(
-                                            text = ArenaFormatters.formatDzd(snap.currentCostDzd, currency),
+                                            text = if (rounding == BillingRounding.EXACT_SECOND)
+                                                ArenaFormatters.formatExactDzd(snap.currentCostDzd, currency)
+                                            else
+                                                ArenaFormatters.formatDzd(snap.currentCostDzd, currency),
                                             style = MonoTextStyle.copy(fontSize = 13.sp, color = StatusSuccess)
                                         )
                                     }

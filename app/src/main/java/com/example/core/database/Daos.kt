@@ -74,6 +74,12 @@ interface AuthDao {
 
     @Query("SELECT COUNT(*) FROM users")
     suspend fun countUsers(): Int
+
+    @Query("DELETE FROM users WHERE id = :id")
+    suspend fun deleteUserById(id: Long)
+
+    @Query("DELETE FROM users WHERE roleId NOT IN (SELECT id FROM roles WHERE code = 'OWNER')")
+    suspend fun deleteNonOwnerUsers()
 }
 
 @Dao
@@ -142,6 +148,24 @@ interface CustomerDao {
         """
     )
     suspend fun addStats(customerId: Long, amountDelta: Double, sessionsDelta: Int, pointsDelta: Int)
+
+    @Query(
+        """
+        UPDATE customers
+        SET debtBalanceDzd = MAX(0.0, debtBalanceDzd + :debtDelta)
+        WHERE id = :customerId
+        """
+    )
+    suspend fun updateDebtBalance(customerId: Long, debtDelta: Double)
+
+    @Query("SELECT * FROM customer_debts ORDER BY createdAt DESC")
+    fun observeAllDebts(): Flow<List<CustomerDebtEntity>>
+
+    @Query("SELECT * FROM customer_debts ORDER BY createdAt ASC")
+    suspend fun getDebtsOnce(): List<CustomerDebtEntity>
+
+    @Insert
+    suspend fun insertDebt(entry: CustomerDebtEntity): Long
 }
 
 @Dao
@@ -181,6 +205,24 @@ interface SessionDao {
 
     @Insert
     suspend fun insertSessionEvent(event: SessionEventEntity): Long
+
+    @Query("SELECT * FROM session_orders ORDER BY createdAt DESC")
+    fun observeAllSessionOrders(): Flow<List<SessionOrderEntity>>
+
+    @Query("SELECT * FROM session_orders ORDER BY createdAt ASC")
+    suspend fun getAllOrdersOnce(): List<SessionOrderEntity>
+
+    @Query("SELECT * FROM session_orders WHERE sessionId = :sessionId ORDER BY createdAt ASC")
+    suspend fun getOrdersForSession(sessionId: Long): List<SessionOrderEntity>
+
+    @Query("SELECT * FROM session_orders WHERE id = :id LIMIT 1")
+    suspend fun getOrderById(id: Long): SessionOrderEntity?
+
+    @Insert
+    suspend fun insertSessionOrder(order: SessionOrderEntity): Long
+
+    @Query("DELETE FROM session_orders WHERE id = :id")
+    suspend fun deleteSessionOrderById(id: Long)
 }
 
 @Dao

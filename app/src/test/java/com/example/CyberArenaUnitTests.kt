@@ -103,7 +103,7 @@ class CyberArenaUnitTests {
         assertEquals("دج", LocalizationProvider.get(AppLanguage.AR).currencySuffix)
         assertEquals("DZD", LocalizationProvider.get(AppLanguage.FR).currencySuffix)
         val formatted = ArenaFormatters.formatDzd(12500.0, "DZD")
-        assertTrue(formatted.contains("12") && formatted.contains("500") && formatted.endsWith("DZD"))
+        assertEquals("\u206612 500 DZD\u2069", formatted)
     }
 
     @Test
@@ -132,5 +132,135 @@ class CyberArenaUnitTests {
         assertEquals("Billiard", LocalizationProvider.get(AppLanguage.EN).deviceTypeLabel(DeviceType.BILLIARD.name))
         assertEquals("Billard", LocalizationProvider.get(AppLanguage.FR).deviceTypeLabel(DeviceType.BILLIARD.name))
         assertEquals("بلياردو", LocalizationProvider.get(AppLanguage.AR).deviceTypeLabel(DeviceType.BILLIARD.name))
+    }
+
+    @Test
+    fun arabicNumbers_areLtrIsolatedWithWesternDigits() {
+        val dzdNeg = ArenaFormatters.formatSignedDzd(-1250.0, "دج")
+        assertTrue(dzdNeg.contains("\u2066-1 250\u2069"))
+        assertTrue(dzdNeg.endsWith("دج"))
+        val timer = SessionBillingEngine.formatDurationHms(3_723_000L)
+        assertEquals("\u206601:02:03\u2069", timer)
+        val pct = ArenaFormatters.formatPercent(42.5)
+        assertEquals("\u206642.5%\u2069", pct)
+        // Confirm Arabic wipe confirmation warns employees are deleted except Owner
+        val arWipe = LocalizationProvider.get(AppLanguage.AR).deleteAllConfirmDesc
+        assertTrue(arWipe.contains("الموظفين") && arWipe.contains("المالك"))
+    }
+
+    @Test
+    fun customerDebtsAndNotifications_areLocalizedInAllLanguages() {
+        val en = LocalizationProvider.get(AppLanguage.EN)
+        val fr = LocalizationProvider.get(AppLanguage.FR)
+        val ar = LocalizationProvider.get(AppLanguage.AR)
+        assertEquals("Debts", en.debts)
+        assertEquals("Dettes", fr.debts)
+        assertEquals("الديون", ar.debts)
+        assertTrue(ar.testNotification.isNotBlank() && ar.addDebt.isNotBlank() && ar.payDebt.isNotBlank())
+        assertTrue(CashMovementType.entries.contains(CashMovementType.DEBT_PAYMENT))
+        assertTrue(NotificationKind.entries.contains(NotificationKind.CUSTOMER_DEBT))
+    }
+
+    @Test
+    fun v4Features_ordersTransferPrinterBackupLockStringsLocalized() {
+        val en = LocalizationProvider.get(AppLanguage.EN)
+        val fr = LocalizationProvider.get(AppLanguage.FR)
+        val ar = LocalizationProvider.get(AppLanguage.AR)
+        listOf(en, fr, ar).forEach { s ->
+            assertTrue(s.ordersLabel.isNotBlank())
+            assertTrue(s.transferDevice.isNotBlank())
+            assertTrue(s.thermalPrinter.isNotBlank())
+            assertTrue(s.autoBackupDaily.isNotBlank())
+            assertTrue(s.appLockTitle.isNotBlank())
+            assertTrue(s.payAndPrint.isNotBlank())
+            assertTrue(s.attachToSession.isNotBlank())
+        }
+        assertEquals("الطلبات", ar.ordersLabel)
+        assertEquals("نقل الجهاز", ar.transferDevice)
+    }
+
+    @Test
+    fun transferredSession_combinesCarriedCostCurrentSegmentAndOrders() {
+        val start = 1_700_000_000_000L
+        // First device: 30 min @ 200 DZD/h = 100 DZD locked into carriedCostDzd
+        val firstSnap = SessionBillingEngine.calculateSnapshot(
+            sessionType = SessionType.OPEN,
+            status = SessionStatus.COMPLETED,
+            startedAtMs = start,
+            endedAtMs = start + 30 * 60_000L,
+            pausedAtMs = null,
+            totalPausedMs = 0L,
+            plannedDurationMinutes = null,
+            prepaidAmountDzd = 0.0,
+            hourlyRateDzd = 200.0,
+            rounding = BillingRounding.EXACT_MINUTE,
+            minimumChargeDzd = 50.0,
+            nowMs = start + 30 * 60_000L
+        )
+        // Second device: 60 min @ 400 DZD/h = 400 DZD
+        val secondSnap = SessionBillingEngine.calculateSnapshot(
+            sessionType = SessionType.OPEN,
+            status = SessionStatus.COMPLETED,
+            startedAtMs = start + 30 * 60_000L,
+            endedAtMs = start + 90 * 60_000L,
+            pausedAtMs = null,
+            totalPausedMs = 0L,
+            plannedDurationMinutes = null,
+            prepaidAmountDzd = 0.0,
+            hourlyRateDzd = 400.0,
+            rounding = BillingRounding.EXACT_MINUTE,
+            minimumChargeDzd = 50.0,
+            nowMs = start + 90 * 60_000L
+        )
+        val ordersTotal = 250.0
+        val grandTotal = firstSnap.currentCostDzd + secondSnap.currentCostDzd + ordersTotal
+        assertEquals(100.0, firstSnap.currentCostDzd, 0.01)
+        assertEquals(400.0, secondSnap.currentCostDzd, 0.01)
+        assertEquals(750.0, grandTotal, 0.01)
+    }
+
+    @Test
+    fun exactSecondBilling_calculatesCostPerSecondAndCashDebtLocalized() {
+        val start = 1_700_000_000_000L
+        // 360 DZD/h = 0.10 DZD per second
+        val oneSec = SessionBillingEngine.calculateSnapshot(
+            sessionType = SessionType.OPEN,
+            status = SessionStatus.ACTIVE,
+            startedAtMs = start,
+            endedAtMs = null,
+            pausedAtMs = null,
+            totalPausedMs = 0L,
+            plannedDurationMinutes = null,
+            prepaidAmountDzd = 0.0,
+            hourlyRateDzd = 360.0,
+            rounding = BillingRounding.EXACT_SECOND,
+            minimumChargeDzd = 0.0,
+            nowMs = start + 1_000L
+        )
+        assertEquals(1L, oneSec.billableSeconds)
+        assertEquals(0.10, oneSec.currentCostDzd, 0.001)
+
+        // 15 seconds = 1.50 DZD; 97 seconds = 9.70 DZD
+        val ninetySevenSec = SessionBillingEngine.calculateSnapshot(
+            sessionType = SessionType.OPEN,
+            status = SessionStatus.ACTIVE,
+            startedAtMs = start,
+            endedAtMs = null,
+            pausedAtMs = null,
+            totalPausedMs = 0L,
+            plannedDurationMinutes = null,
+            prepaidAmountDzd = 0.0,
+            hourlyRateDzd = 360.0,
+            rounding = BillingRounding.EXACT_SECOND,
+            minimumChargeDzd = 0.0,
+            nowMs = start + 97_000L
+        )
+        assertEquals(97L, ninetySevenSec.billableSeconds)
+        assertEquals(9.70, ninetySevenSec.currentCostDzd, 0.001)
+        assertEquals("\u20669.70\u2069 دج", ArenaFormatters.formatExactDzd(9.70, "دج"))
+        assertEquals("دين", LocalizationProvider.get(AppLanguage.AR).paymentDebt)
+        assertEquals("Debt", LocalizationProvider.get(AppLanguage.EN).paymentDebt)
+        assertEquals("Dette", LocalizationProvider.get(AppLanguage.FR).paymentDebt)
+        assertTrue(PaymentMethod.entries.contains(PaymentMethod.DEBT))
     }
 }

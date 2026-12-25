@@ -7,11 +7,14 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Pin
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.database.UserEntity
@@ -26,14 +29,17 @@ fun EmployeesScreen(
     strings: AppStrings,
     currency: String,
     data: CyberArenaDataState,
+    currentUserId: Long,
     canManage: Boolean,
     onBack: () -> Unit,
     onAddEmployee: (String, String, Long) -> Unit,
     onUpdatePin: (Long, String) -> Unit,
-    onToggleActive: (Long, Boolean) -> Unit
+    onToggleActive: (Long, Boolean) -> Unit,
+    onDeleteEmployee: (Long) -> Unit
 ) {
     var showAdd by remember { mutableStateOf(false) }
     var pinTarget by remember { mutableStateOf<UserEntity?>(null) }
+    var deleteTarget by remember { mutableStateOf<UserEntity?>(null) }
     val rolesById = remember(data.roles) { data.roles.associateBy { it.id } }
 
     Scaffold(
@@ -43,7 +49,8 @@ fun EmployeesScreen(
                 FloatingActionButton(
                     onClick = { showAdd = true },
                     containerColor = AccentViolet,
-                    contentColor = TextPrimary
+                    contentColor = TextPrimary,
+                    modifier = Modifier.testTag("add_employee_fab")
                 ) {
                     Icon(Icons.Default.Add, contentDescription = strings.addEmployee)
                 }
@@ -51,7 +58,11 @@ fun EmployeesScreen(
         }
     ) { innerPadding ->
         Column(modifier = Modifier.fillMaxSize().padding(innerPadding).background(BgPrimary)) {
-            SubScreenHeader(strings.employees, onBack, subtitle = "${data.users.size} staff")
+            SubScreenHeader(
+                strings.employees,
+                onBack,
+                subtitle = ArenaFormatters.ltr("${data.users.size} staff")
+            )
             LazyColumn(
                 modifier = Modifier.padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -59,6 +70,8 @@ fun EmployeesScreen(
             ) {
                 items(data.users, key = { it.id }) { u ->
                     val role = rolesById[u.roleId]
+                    val isOwner = role?.code == "OWNER"
+                    val isSelf = u.id == currentUserId
                     val salesHandled = data.transactions.filter { it.userId == u.id }.sumOf { it.totalDzd }
                     val sessionsStarted = data.sessions.count { it.startedByUserId == u.id }
                     ArenaCard {
@@ -73,11 +86,24 @@ fun EmployeesScreen(
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (canManage) {
-                                    IconButton(onClick = { pinTarget = u }) {
+                                    IconButton(
+                                        onClick = { pinTarget = u },
+                                        modifier = Modifier.testTag("employee_pin_${u.id}")
+                                    ) {
                                         Icon(Icons.Default.Pin, contentDescription = "Change PIN", tint = AccentCyanBright)
                                     }
                                 }
-                                if (canManage && role?.code != "OWNER") {
+                                if (canManage && !isOwner && !isSelf) {
+                                    IconButton(
+                                        onClick = { deleteTarget = u },
+                                        modifier = Modifier.testTag("employee_delete_${u.id}")
+                                    ) {
+                                        Icon(
+                                            Icons.Default.DeleteOutline,
+                                            contentDescription = strings.deleteEmployee,
+                                            tint = StatusDanger
+                                        )
+                                    }
                                     Switch(
                                         checked = u.active,
                                         onCheckedChange = { onToggleActive(u.id, it) }
@@ -89,8 +115,14 @@ fun EmployeesScreen(
                         }
                         Spacer(Modifier.height(6.dp))
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("${strings.totalSessionsLabel}: $sessionsStarted", style = MonoTextStyle.copy(fontSize = 11.sp, color = TextSecondary))
-                            Text(ArenaFormatters.formatDzd(salesHandled, currency), style = MonoTextStyle.copy(fontSize = 12.sp, color = StatusSuccess))
+                            Text(
+                                "${strings.totalSessionsLabel}: ${ArenaFormatters.formatNumber(sessionsStarted)}",
+                                style = MonoTextStyle.copy(fontSize = 11.sp, color = TextSecondary)
+                            )
+                            Text(
+                                ArenaFormatters.formatDzd(salesHandled, currency),
+                                style = MonoTextStyle.copy(fontSize = 12.sp, color = StatusSuccess)
+                            )
                         }
                     }
                 }
@@ -101,7 +133,7 @@ fun EmployeesScreen(
     if (showAdd && data.roles.isNotEmpty()) {
         var fullName by remember { mutableStateOf("") }
         var pin by remember { mutableStateOf("") }
-        var roleId by remember { mutableStateOf(data.roles.first().id) }
+        var roleId by remember { mutableStateOf(data.roles.firstOrNull { it.code != "OWNER" }?.id ?: data.roles.first().id) }
 
         AlertDialog(
             onDismissRequest = { showAdd = false },
@@ -154,4 +186,31 @@ fun EmployeesScreen(
             dismissButton = { TextButton(onClick = { pinTarget = null }) { Text(strings.cancel, color = TextSecondary) } }
         )
     }
+
+    deleteTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            containerColor = CardSurface,
+            icon = { Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = StatusDanger) },
+            title = { Text(strings.deleteEmployeeConfirmTitle, color = StatusDanger) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(target.fullName, style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.Bold)
+                    Text(strings.deleteEmployeeConfirmDesc, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteEmployee(target.id)
+                        deleteTarget = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = StatusDanger),
+                    modifier = Modifier.testTag("confirm_delete_employee_button")
+                ) { Text(strings.delete, color = TextPrimary, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text(strings.cancel, color = TextSecondary) } }
+        )
+    }
 }
+

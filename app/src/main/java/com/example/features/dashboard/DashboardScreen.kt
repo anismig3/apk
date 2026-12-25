@@ -78,7 +78,7 @@ fun DashboardScreen(
             val dayStart = startOfToday - offset * dayMs
             val dayEnd = dayStart + dayMs
             cal.timeInMillis = dayStart
-            val label = "%02d/%02d".format(cal.get(Calendar.DAY_OF_MONTH), cal.get(Calendar.MONTH) + 1)
+            val label = ArenaFormatters.formatDayMonth(dayStart)
             val total = data.transactions.filter { it.createdAt in dayStart until dayEnd }.sumOf { it.totalDzd }
             BarDatum(label = label, value = total)
         }

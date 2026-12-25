@@ -112,7 +112,30 @@ data class CustomerEntity(
     val totalSpendingDzd: Double = 0.0,
     val totalSessions: Int = 0,
     val loyaltyPoints: Int = 0,
+    val debtBalanceDzd: Double = 0.0,
     val registeredAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "customer_debts",
+    foreignKeys = [
+        ForeignKey(entity = CustomerEntity::class, parentColumns = ["id"], childColumns = ["customerId"], onDelete = ForeignKey.CASCADE)
+    ],
+    indices = [
+        Index("customerId"),
+        Index("createdAt")
+    ]
+)
+data class CustomerDebtEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val customerId: Long,
+    val customerNameSnapshot: String,
+    val entryType: String, // "DEBT" or "PAYMENT"
+    val amountDzd: Double,
+    val paymentMethod: String = "", // "", "CASH", "CARD_ELECTRONIC"
+    val note: String = "",
+    val createdByUserId: Long? = null,
+    val createdAt: Long = System.currentTimeMillis()
 )
 
 @Entity(
@@ -148,7 +171,10 @@ data class SessionEntity(
     val isPaid: Boolean = false,
     val startedByUserId: Long,
     val closedByUserId: Long? = null,
-    val operationToken: String
+    val operationToken: String,
+    val carriedCostDzd: Double = 0.0,
+    val carriedMinutes: Long = 0L,
+    val transferCount: Int = 0
 )
 
 @Entity(
@@ -166,6 +192,26 @@ data class SessionEventEntity(
     val details: String,
     val amountDeltaDzd: Double = 0.0,
     val userId: Long?,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "session_orders",
+    foreignKeys = [
+        ForeignKey(entity = SessionEntity::class, parentColumns = ["id"], childColumns = ["sessionId"], onDelete = ForeignKey.CASCADE),
+        ForeignKey(entity = ProductEntity::class, parentColumns = ["id"], childColumns = ["productId"], onDelete = ForeignKey.SET_NULL)
+    ],
+    indices = [Index("sessionId"), Index("productId")]
+)
+data class SessionOrderEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val sessionId: Long,
+    val productId: Long?,
+    val itemName: String,
+    val quantity: Int,
+    val unitPriceDzd: Double,
+    val totalDzd: Double,
+    val addedByUserId: Long? = null,
     val createdAt: Long = System.currentTimeMillis()
 )
 

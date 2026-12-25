@@ -10,4 +10,12 @@
     <color name="status_danger">#F43F5E</color>
     <color name="text_main">#F8FAFC</color>
     <color name="text_secondary">#A1A6B8</color>
+    <!-- Adaptive Notification Tokens (Light System Theme) -->
+    <color name="notif_card_bg">#F4F6FA</color>
+    <color name="notif_card_stroke">#E2E8F0</color>
+    <color name="notif_title_text">#0F172A</color>
+    <color name="notif_body_text">#475569</color>
+    <color name="notif_meta_text">#64748B</color>
+    <color name="notif_divider">#E2E8F0</color>
+    <color name="notif_pill_bg">#1AFF4655</color>
 </resources>

@@ -38,9 +38,11 @@ class CyberArenaRepository(private val db: CyberArenaDatabase) {
     val zonesFlow: Flow<List<ZoneEntity>> = deviceDao.observeZones()
     val devicesFlow: Flow<List<DeviceEntity>> = deviceDao.observeDevices()
     val customersFlow: Flow<List<CustomerEntity>> = customerDao.observeCustomers()
+    val customerDebtsFlow: Flow<List<CustomerDebtEntity>> = customerDao.observeAllDebts()
     val sessionsFlow: Flow<List<SessionEntity>> = sessionDao.observeSessions()
     val openSessionsFlow: Flow<List<SessionEntity>> = sessionDao.observeOpenSessions()
     val sessionEventsFlow: Flow<List<SessionEventEntity>> = sessionDao.observeSessionEvents()
+    val sessionOrdersFlow: Flow<List<SessionOrderEntity>> = sessionDao.observeAllSessionOrders()
     val reservationsFlow: Flow<List<ReservationEntity>> = reservationDao.observeReservations()
     val categoriesFlow: Flow<List<CategoryEntity>> = inventoryDao.observeCategories()
     val suppliersFlow: Flow<List<SupplierEntity>> = inventoryDao.observeSuppliers()
@@ -224,12 +226,38 @@ class CyberArenaRepository(private val db: CyberArenaDatabase) {
                 )
             )
 
-            // If prepaid, immediately record payment transaction & cash movement
+            // If prepaid, immediately record payment transaction (Cash or Debt)
             if (sessionType == SessionType.PREPAID && resolvedPrepaid > 0.0) {
-                recordSessionTransaction(actor, sessionId, customer?.id, resolvedPrepaid, paymentMethod, "Prepaid ${device.code} (${resolvedDuration}m)")
+                if (paymentMethod == PaymentMethod.DEBT) {
+                    val debtCust = customer ?: error("DEBT_NEEDS_CUSTOMER")
+                    val note = "Prepaid ${device.code} (${resolvedDuration}m)"
+                    recordSessionTransaction(actor, sessionId, debtCust.id, resolvedPrepaid, paymentMethod, note)
+                    customerDao.insertDebt(
+                        CustomerDebtEntity(
+                            customerId = debtCust.id,
+                            customerNameSnapshot = debtCust.fullName,
+                            entryType = "DEBT",
+                            amountDzd = resolvedPrepaid,
+                            paymentMethod = PaymentMethod.DEBT.name,
+                            note = note,
+                            createdByUserId = actor.user.id
+                        )
+                    )
+                    customerDao.updateDebtBalance(debtCust.id, resolvedPrepaid)
+                    opsDao.insertNotification(
+                        NotificationEntity(
+                            kind = NotificationKind.CUSTOMER_DEBT.name,
+                            title = "Debt: ${debtCust.fullName}",
+                            message = "+${SessionBillingEngine.roundTo2Decimals(resolvedPrepaid)} DZD ($note)",
+                            relatedEntityId = debtCust.id
+                        )
+                    )
+                } else {
+                    recordSessionTransaction(actor, sessionId, customer?.id, resolvedPrepaid, paymentMethod, "Prepaid ${device.code} (${resolvedDuration}m)")
+                }
             }
 
-            logAudit(actor.user, "SESSION_START", "SESSION", sessionId, "${device.code} ${sessionType.name}")
+            logAudit(actor.user, "SESSION_START", "SESSION", sessionId, "${device.code} ${sessionType.name} (${paymentMethod.name})")
             sessionId
         }
     }
@@ -283,21 +311,186 @@ class CyberArenaRepository(private val db: CyberArenaDatabase) {
         }
     }
 
-    suspend fun endAndPaySession(
+    suspend fun addOrderToSession(
         actor: AuthSession,
         sessionId: Long,
-        rounding: BillingRounding,
-        minChargeDzd: Double,
-        discountDzd: Double = 0.0,
-        paymentMethod: PaymentMethod = PaymentMethod.CASH
-    ): Double {
-        PermissionGuard.requirePermission(actor.permissions, actor.role.code, PermissionCode.MANAGE_SESSIONS)
-        if (discountDzd > 0.0) {
-            PermissionGuard.requirePermission(actor.permissions, actor.role.code, PermissionCode.APPLY_DISCOUNT)
-        }
-        return db.withTransaction {
+        productId: Long,
+        quantity: Int
+    ) {
+        PermissionGuard.requirePermission(actor.permissions, actor.role.code, PermissionCode.POS_SALE)
+        require(quantity > 0) { "Quantity must be positive" }
+        db.withTransaction {
             val s = sessionDao.getSessionById(sessionId) ?: error("Session not found")
-            if (s.status == SessionStatus.COMPLETED.name) return@withTransaction s.billedAmountDzd
+            check(s.status == SessionStatus.ACTIVE.name || s.status == SessionStatus.PAUSED.name) { "Session is closed" }
+            val fresh = inventoryDao.getProductById(productId) ?: error("Product not found")
+            check(fresh.active) { "${fresh.name} is inactive" }
+            check(fresh.quantity >= quantity) { "Insufficient stock for ${fresh.name} (${fresh.quantity} left)" }
+
+            val newQty = fresh.quantity - quantity
+            inventoryDao.updateProduct(fresh.copy(quantity = newQty, updatedAt = System.currentTimeMillis()))
+            inventoryDao.insertMovement(
+                InventoryMovementEntity(
+                    productId = fresh.id,
+                    movementType = InventoryMovementType.SALE.name,
+                    quantityDelta = -quantity,
+                    unitCostDzd = fresh.purchasePriceDzd,
+                    resultingQuantity = newQty,
+                    note = "Session #$sessionId order",
+                    userId = actor.user.id
+                )
+            )
+            val lineTotal = fresh.sellingPriceDzd * quantity
+            sessionDao.insertSessionOrder(
+                SessionOrderEntity(
+                    sessionId = sessionId,
+                    productId = fresh.id,
+                    itemName = fresh.name,
+                    quantity = quantity,
+                    unitPriceDzd = fresh.sellingPriceDzd,
+                    totalDzd = lineTotal,
+                    addedByUserId = actor.user.id
+                )
+            )
+            sessionDao.insertSessionEvent(
+                SessionEventEntity(
+                    sessionId = sessionId,
+                    eventType = "ORDER",
+                    details = "+${quantity}x ${fresh.name} (+${lineTotal.toInt()} DZD)",
+                    amountDeltaDzd = lineTotal,
+                    userId = actor.user.id
+                )
+            )
+            if (newQty <= fresh.minStock) {
+                opsDao.insertNotification(
+                    NotificationEntity(
+                        kind = NotificationKind.LOW_STOCK.name,
+                        title = "Low stock: ${fresh.name}",
+                        message = "Only $newQty remaining (min ${fresh.minStock}).",
+                        relatedEntityId = fresh.id
+                    )
+                )
+            }
+            logAudit(actor.user, "SESSION_ORDER_ADD", "SESSION", sessionId, "${quantity}x ${fresh.name} ($lineTotal DZD)")
+        }
+    }
+
+    suspend fun attachCartToSession(actor: AuthSession, sessionId: Long, cart: List<CartLine>) {
+        PermissionGuard.requirePermission(actor.permissions, actor.role.code, PermissionCode.POS_SALE)
+        require(cart.isNotEmpty()) { "Cart is empty" }
+        db.withTransaction {
+            val s = sessionDao.getSessionById(sessionId) ?: error("Session not found")
+            check(s.status == SessionStatus.ACTIVE.name || s.status == SessionStatus.PAUSED.name) { "Session is closed" }
+            cart.forEach { line ->
+                val fresh = inventoryDao.getProductById(line.product.id) ?: error("Product not found")
+                check(fresh.active) { "${fresh.name} is inactive" }
+                check(fresh.quantity >= line.quantity) { "Insufficient stock for ${fresh.name} (${fresh.quantity} left)" }
+                val newQty = fresh.quantity - line.quantity
+                inventoryDao.updateProduct(fresh.copy(quantity = newQty, updatedAt = System.currentTimeMillis()))
+                inventoryDao.insertMovement(
+                    InventoryMovementEntity(
+                        productId = fresh.id,
+                        movementType = InventoryMovementType.SALE.name,
+                        quantityDelta = -line.quantity,
+                        unitCostDzd = fresh.purchasePriceDzd,
+                        resultingQuantity = newQty,
+                        note = "Session #$sessionId POS attach",
+                        userId = actor.user.id
+                    )
+                )
+                val lineTotal = fresh.sellingPriceDzd * line.quantity
+                sessionDao.insertSessionOrder(
+                    SessionOrderEntity(
+                        sessionId = sessionId,
+                        productId = fresh.id,
+                        itemName = fresh.name,
+                        quantity = line.quantity,
+                        unitPriceDzd = fresh.sellingPriceDzd,
+                        totalDzd = lineTotal,
+                        addedByUserId = actor.user.id
+                    )
+                )
+                if (newQty <= fresh.minStock) {
+                    opsDao.insertNotification(
+                        NotificationEntity(
+                            kind = NotificationKind.LOW_STOCK.name,
+                            title = "Low stock: ${fresh.name}",
+                            message = "Only $newQty remaining (min ${fresh.minStock}).",
+                            relatedEntityId = fresh.id
+                        )
+                    )
+                }
+            }
+            val addedTotal = cart.sumOf { it.product.sellingPriceDzd * it.quantity }
+            sessionDao.insertSessionEvent(
+                SessionEventEntity(
+                    sessionId = sessionId,
+                    eventType = "ORDER",
+                    details = "Attached ${cart.sumOf { it.quantity }} POS item(s) (+${addedTotal.toInt()} DZD)",
+                    amountDeltaDzd = addedTotal,
+                    userId = actor.user.id
+                )
+            )
+            logAudit(actor.user, "SESSION_CART_ATTACH", "SESSION", sessionId, "${cart.size} line(s) +$addedTotal DZD")
+        }
+    }
+
+    suspend fun removeSessionOrder(actor: AuthSession, orderId: Long) {
+        PermissionGuard.requirePermission(actor.permissions, actor.role.code, PermissionCode.POS_SALE)
+        db.withTransaction {
+            val order = sessionDao.getOrderById(orderId) ?: return@withTransaction
+            val s = sessionDao.getSessionById(order.sessionId) ?: return@withTransaction
+            check(s.status == SessionStatus.ACTIVE.name || s.status == SessionStatus.PAUSED.name) { "Session is closed" }
+            order.productId?.let { pid ->
+                inventoryDao.getProductById(pid)?.let { prod ->
+                    val restored = prod.quantity + order.quantity
+                    inventoryDao.updateProduct(prod.copy(quantity = restored, updatedAt = System.currentTimeMillis()))
+                    inventoryDao.insertMovement(
+                        InventoryMovementEntity(
+                            productId = prod.id,
+                            movementType = InventoryMovementType.RETURN.name,
+                            quantityDelta = order.quantity,
+                            unitCostDzd = prod.purchasePriceDzd,
+                            resultingQuantity = restored,
+                            note = "Removed from session #${order.sessionId}",
+                            userId = actor.user.id
+                        )
+                    )
+                }
+            }
+            sessionDao.deleteSessionOrderById(orderId)
+            sessionDao.insertSessionEvent(
+                SessionEventEntity(
+                    sessionId = order.sessionId,
+                    eventType = "ORDER_REMOVE",
+                    details = "Removed ${order.quantity}x ${order.itemName} (-${order.totalDzd.toInt()} DZD)",
+                    amountDeltaDzd = -order.totalDzd,
+                    userId = actor.user.id
+                )
+            )
+            logAudit(actor.user, "SESSION_ORDER_REMOVE", "SESSION", order.sessionId, "-${order.quantity}x ${order.itemName}")
+        }
+    }
+
+    suspend fun transferSessionDevice(
+        actor: AuthSession,
+        sessionId: Long,
+        targetDeviceId: Long,
+        rounding: BillingRounding,
+        minChargeDzd: Double
+    ) {
+        PermissionGuard.requirePermission(actor.permissions, actor.role.code, PermissionCode.MANAGE_SESSIONS)
+        db.withTransaction {
+            val s = sessionDao.getSessionById(sessionId) ?: error("Session not found")
+            check(s.status == SessionStatus.ACTIVE.name || s.status == SessionStatus.PAUSED.name) { "Session is not active" }
+            check(s.deviceId != targetDeviceId) { "Select a different device" }
+            val oldDev = deviceDao.getDeviceById(s.deviceId) ?: error("Current device not found")
+            val newDev = deviceDao.getDeviceById(targetDeviceId) ?: error("Target device not found")
+            check(newDev.status == DeviceStatus.AVAILABLE.name || newDev.status == DeviceStatus.RESERVED.name) {
+                "Target device is unavailable"
+            }
+            check(sessionDao.getOpenSessionForDevice(targetDeviceId) == null) {
+                "Target device already has an active session"
+            }
 
             val now = System.currentTimeMillis()
             val extraPause = if (s.status == SessionStatus.PAUSED.name) {
@@ -319,43 +512,216 @@ class CyberArenaRepository(private val db: CyberArenaDatabase) {
                 nowMs = now
             )
 
-            val totalDue = (snap.currentCostDzd - discountDzd).coerceAtLeast(0.0)
-            val unpaidBalance = if (s.isPaid) 0.0 else totalDue
+            val lockedCost = if (s.sessionType == SessionType.OPEN.name) {
+                SessionBillingEngine.roundTo2Decimals(s.carriedCostDzd + snap.currentCostDzd)
+            } else {
+                SessionBillingEngine.roundTo2Decimals(s.carriedCostDzd)
+            }
+            val remainingPlanned = s.plannedDurationMinutes?.let {
+                (it - snap.billableMinutes.toInt()).coerceAtLeast(1)
+            }
 
             sessionDao.updateSession(
                 s.copy(
+                    deviceId = targetDeviceId,
+                    hourlyRateDzd = newDev.hourlyRateDzd,
+                    startedAtMs = now,
+                    pausedAtMs = if (s.status == SessionStatus.PAUSED.name) now else null,
+                    totalPausedMs = 0L,
+                    plannedDurationMinutes = if (s.sessionType == SessionType.OPEN.name) null else remainingPlanned,
+                    carriedCostDzd = lockedCost,
+                    carriedMinutes = s.carriedMinutes + snap.billableMinutes,
+                    transferCount = s.transferCount + 1
+                )
+            )
+            deviceDao.updateDeviceStatus(oldDev.id, DeviceStatus.AVAILABLE.name)
+            deviceDao.updateDeviceStatus(newDev.id, DeviceStatus.OCCUPIED.name)
+            sessionDao.insertSessionEvent(
+                SessionEventEntity(
+                    sessionId = sessionId,
+                    eventType = "TRANSFER",
+                    details = "${oldDev.code} → ${newDev.code} (${snap.billableMinutes}m locked · ${newDev.hourlyRateDzd.toInt()} DZD/h)",
+                    amountDeltaDzd = if (s.sessionType == SessionType.OPEN.name) snap.currentCostDzd else 0.0,
+                    userId = actor.user.id,
+                    createdAt = now
+                )
+            )
+            logAudit(actor.user, "SESSION_TRANSFER", "SESSION", sessionId, "${oldDev.code} -> ${newDev.code}")
+        }
+    }
+
+    suspend fun endAndPaySession(
+        actor: AuthSession,
+        sessionId: Long,
+        rounding: BillingRounding,
+        minChargeDzd: Double,
+        discountDzd: Double = 0.0,
+        paymentMethod: PaymentMethod = PaymentMethod.CASH,
+        debtCustomerId: Long? = null
+    ): TransactionEntity? {
+        PermissionGuard.requirePermission(actor.permissions, actor.role.code, PermissionCode.MANAGE_SESSIONS)
+        if (discountDzd > 0.0) {
+            PermissionGuard.requirePermission(actor.permissions, actor.role.code, PermissionCode.APPLY_DISCOUNT)
+        }
+        return db.withTransaction {
+            val s = sessionDao.getSessionById(sessionId) ?: error("Session not found")
+            if (s.status == SessionStatus.COMPLETED.name) return@withTransaction null
+
+            val now = System.currentTimeMillis()
+            val extraPause = if (s.status == SessionStatus.PAUSED.name) {
+                s.pausedAtMs?.let { (now - it).coerceAtLeast(0L) } ?: 0L
+            } else 0L
+
+            val snap = SessionBillingEngine.calculateSnapshot(
+                sessionType = SessionType.valueOf(s.sessionType),
+                status = SessionStatus.COMPLETED,
+                startedAtMs = s.startedAtMs,
+                endedAtMs = now,
+                pausedAtMs = null,
+                totalPausedMs = s.totalPausedMs + extraPause,
+                plannedDurationMinutes = s.plannedDurationMinutes,
+                prepaidAmountDzd = s.prepaidAmountDzd,
+                hourlyRateDzd = s.hourlyRateDzd,
+                rounding = rounding,
+                minimumChargeDzd = minChargeDzd,
+                nowMs = now
+            )
+
+            val orders = sessionDao.getOrdersForSession(sessionId)
+            val ordersTotal = SessionBillingEngine.roundTo2Decimals(orders.sumOf { it.totalDzd })
+            val currentPlayCost = SessionBillingEngine.roundTo2Decimals(s.carriedCostDzd + snap.currentCostDzd)
+            val unpaidPlay = if (s.isPaid) 0.0 else currentPlayCost
+            val grossDue = SessionBillingEngine.roundTo2Decimals(unpaidPlay + ordersTotal)
+            val safeDiscount = SessionBillingEngine.roundTo2Decimals(discountDzd.coerceIn(0.0, grossDue))
+            val totalCollected = SessionBillingEngine.roundTo2Decimals((grossDue - safeDiscount).coerceAtLeast(0.0))
+            val totalBilled = SessionBillingEngine.roundTo2Decimals((currentPlayCost + ordersTotal - safeDiscount).coerceAtLeast(0.0))
+
+            // Validate customer if closing session as DEBT
+            val effectiveCustomerId = if (paymentMethod == PaymentMethod.DEBT && totalCollected > 0.0) {
+                debtCustomerId ?: s.customerId ?: error("DEBT_NEEDS_CUSTOMER")
+            } else {
+                debtCustomerId ?: s.customerId
+            }
+            val effectiveCustomer = effectiveCustomerId?.let { customerDao.getCustomerById(it) }
+            if (paymentMethod == PaymentMethod.DEBT && totalCollected > 0.0 && effectiveCustomer == null) {
+                error("DEBT_NEEDS_CUSTOMER")
+            }
+            val customerNameSnap = effectiveCustomer?.fullName ?: s.customerNameSnapshot
+
+            sessionDao.updateSession(
+                s.copy(
+                    customerId = effectiveCustomer?.id ?: s.customerId,
+                    customerNameSnapshot = customerNameSnap,
                     status = SessionStatus.COMPLETED.name,
                     endedAtMs = now,
                     pausedAtMs = null,
                     totalPausedMs = s.totalPausedMs + extraPause,
-                    billedAmountDzd = totalDue,
+                    billedAmountDzd = totalBilled,
                     isPaid = true,
                     closedByUserId = actor.user.id
                 )
             )
             deviceDao.updateDeviceStatus(s.deviceId, DeviceStatus.AVAILABLE.name)
+            val totalSeconds = s.carriedMinutes * 60L + snap.billableSeconds
+            val durationLabel = SessionBillingEngine.formatDurationHms(totalSeconds * 1000L)
             sessionDao.insertSessionEvent(
                 SessionEventEntity(
                     sessionId = sessionId,
                     eventType = "END",
-                    details = "Completed · ${snap.billableMinutes} min · Total $totalDue DZD",
-                    amountDeltaDzd = unpaidBalance,
+                    details = "Completed · $durationLabel · Play $currentPlayCost + Orders $ordersTotal = $totalBilled DZD (${paymentMethod.name})",
+                    amountDeltaDzd = totalCollected,
                     userId = actor.user.id,
                     createdAt = now
                 )
             )
 
-            if (unpaidBalance > 0.0) {
-                recordSessionTransaction(actor, sessionId, s.customerId, unpaidBalance, paymentMethod, "Session checkout #${sessionId}")
+            var createdTx: TransactionEntity? = null
+            if (totalCollected > 0.0) {
+                val receipt = "CA-S-${System.currentTimeMillis().toString().takeLast(7)}"
+                val txObj = TransactionEntity(
+                    receiptNumber = receipt,
+                    transactionType = "SESSION_PAYMENT",
+                    paymentMethod = paymentMethod.name,
+                    customerId = effectiveCustomer?.id,
+                    sessionId = sessionId,
+                    userId = actor.user.id,
+                    subtotalDzd = grossDue,
+                    discountDzd = safeDiscount,
+                    totalDzd = totalCollected,
+                    cashReceivedDzd = if (paymentMethod == PaymentMethod.CASH) totalCollected else 0.0,
+                    notes = "Session #$sessionId · $customerNameSnap ($durationLabel)"
+                )
+                val txId = financeDao.insertTransaction(txObj)
+                if (unpaidPlay > 0.0) {
+                    financeDao.insertTransactionItem(
+                        TransactionItemEntity(
+                            transactionId = txId,
+                            productId = null,
+                            itemName = "Play time ($durationLabel)" + if (s.transferCount > 0) " [${s.transferCount} move]" else "",
+                            quantity = 1,
+                            unitPriceDzd = unpaidPlay,
+                            totalDzd = unpaidPlay
+                        )
+                    )
+                }
+                orders.forEach { order ->
+                    financeDao.insertTransactionItem(
+                        TransactionItemEntity(
+                            transactionId = txId,
+                            productId = order.productId,
+                            itemName = order.itemName,
+                            quantity = order.quantity,
+                            unitPriceDzd = order.unitPriceDzd,
+                            totalDzd = order.totalDzd
+                        )
+                    )
+                }
+                if (paymentMethod == PaymentMethod.CASH) {
+                    financeDao.getOpenRegister()?.let { reg ->
+                        financeDao.insertCashMovement(
+                            CashMovementEntity(
+                                registerId = reg.id,
+                                movementType = CashMovementType.SESSION_PAYMENT.name,
+                                amountDzd = totalCollected,
+                                description = "$receipt · Session #$sessionId",
+                                referenceId = txId,
+                                userId = actor.user.id
+                            )
+                        )
+                    }
+                } else if (paymentMethod == PaymentMethod.DEBT && effectiveCustomer != null) {
+                    customerDao.insertDebt(
+                        CustomerDebtEntity(
+                            customerId = effectiveCustomer.id,
+                            customerNameSnapshot = effectiveCustomer.fullName,
+                            entryType = "DEBT",
+                            amountDzd = totalCollected,
+                            paymentMethod = PaymentMethod.DEBT.name,
+                            note = "$receipt · Session #$sessionId ($durationLabel)",
+                            createdByUserId = actor.user.id
+                        )
+                    )
+                    customerDao.updateDebtBalance(effectiveCustomer.id, totalCollected)
+                    val newBalance = SessionBillingEngine.roundTo2Decimals(effectiveCustomer.debtBalanceDzd + totalCollected)
+                    opsDao.insertNotification(
+                        NotificationEntity(
+                            kind = NotificationKind.CUSTOMER_DEBT.name,
+                            title = "Debt: ${effectiveCustomer.fullName}",
+                            message = "+$totalCollected DZD ($receipt) · Balance: $newBalance DZD",
+                            relatedEntityId = effectiveCustomer.id
+                        )
+                    )
+                }
+                createdTx = txObj.copy(id = txId)
             }
 
-            s.customerId?.let { cid ->
-                val points = (totalDue / 100.0).toInt()
-                customerDao.addStats(cid, amountDelta = if (s.isPaid) 0.0 else totalDue, sessionsDelta = 1, pointsDelta = points)
+            effectiveCustomer?.let { c ->
+                val points = (totalBilled / 100.0).toInt()
+                customerDao.addStats(c.id, amountDelta = if (paymentMethod == PaymentMethod.CASH) totalCollected else 0.0, sessionsDelta = 1, pointsDelta = points)
             }
 
-            logAudit(actor.user, "SESSION_END", "SESSION", sessionId, "Total=$totalDue DZD (unpaid collected=$unpaidBalance)")
-            totalDue
+            logAudit(actor.user, "SESSION_END", "SESSION", sessionId, "Total=$totalBilled DZD (${paymentMethod.name}, orders=$ordersTotal)")
+            createdTx
         }
     }
 
@@ -443,10 +809,14 @@ class CyberArenaRepository(private val db: CyberArenaDatabase) {
                 fresh to line.quantity
             }
 
-            val subtotal = verifiedLines.sumOf { (fresh, qty) -> fresh.sellingPriceDzd * qty }
-            val safeDiscount = discountDzd.coerceIn(0.0, subtotal)
-            val total = subtotal - safeDiscount
+            val subtotal = SessionBillingEngine.roundTo2Decimals(verifiedLines.sumOf { (fresh, qty) -> fresh.sellingPriceDzd * qty })
+            val safeDiscount = SessionBillingEngine.roundTo2Decimals(discountDzd.coerceIn(0.0, subtotal))
+            val total = SessionBillingEngine.roundTo2Decimals(subtotal - safeDiscount)
             val totalProfit = verifiedLines.sumOf { (fresh, qty) -> (fresh.sellingPriceDzd - fresh.purchasePriceDzd) * qty } - safeDiscount
+            val debtCustomer = if (paymentMethod == PaymentMethod.DEBT) {
+                val cid = customerId ?: error("DEBT_NEEDS_CUSTOMER")
+                customerDao.getCustomerById(cid) ?: error("DEBT_NEEDS_CUSTOMER")
+            } else null
             if (paymentMethod == PaymentMethod.CASH) {
                 require(cashReceivedDzd >= total) { "Cash received is less than total" }
             }
@@ -463,7 +833,7 @@ class CyberArenaRepository(private val db: CyberArenaDatabase) {
                 subtotalDzd = subtotal,
                 discountDzd = safeDiscount,
                 totalDzd = total,
-                cashReceivedDzd = if (paymentMethod == PaymentMethod.CASH) cashReceivedDzd else total,
+                cashReceivedDzd = if (paymentMethod == PaymentMethod.CASH) cashReceivedDzd else 0.0,
                 changeDueDzd = changeDue,
                 notes = "${verifiedLines.sumOf { it.second }} item(s) · profit ${totalProfit.toInt()} DZD",
                 operationToken = operationToken,
@@ -520,13 +890,40 @@ class CyberArenaRepository(private val db: CyberArenaDatabase) {
                         )
                     )
                 }
+            } else if (paymentMethod == PaymentMethod.DEBT && debtCustomer != null) {
+                customerDao.insertDebt(
+                    CustomerDebtEntity(
+                        customerId = debtCustomer.id,
+                        customerNameSnapshot = debtCustomer.fullName,
+                        entryType = "DEBT",
+                        amountDzd = total,
+                        paymentMethod = PaymentMethod.DEBT.name,
+                        note = "POS $receipt",
+                        createdByUserId = actor.user.id
+                    )
+                )
+                customerDao.updateDebtBalance(debtCustomer.id, total)
+                val newBalance = SessionBillingEngine.roundTo2Decimals(debtCustomer.debtBalanceDzd + total)
+                opsDao.insertNotification(
+                    NotificationEntity(
+                        kind = NotificationKind.CUSTOMER_DEBT.name,
+                        title = "Debt: ${debtCustomer.fullName}",
+                        message = "+$total DZD (POS $receipt) · Balance: $newBalance DZD",
+                        relatedEntityId = debtCustomer.id
+                    )
+                )
             }
 
             customerId?.let { cid ->
-                customerDao.addStats(cid, amountDelta = total, sessionsDelta = 0, pointsDelta = (total / 100.0).toInt())
+                customerDao.addStats(
+                    cid,
+                    amountDelta = if (paymentMethod == PaymentMethod.CASH) total else 0.0,
+                    sessionsDelta = 0,
+                    pointsDelta = (total / 100.0).toInt()
+                )
             }
 
-            logAudit(actor.user, "POS_SALE", "TRANSACTION", txId, "$receipt Total=$total DZD Profit=$totalProfit DZD")
+            logAudit(actor.user, "POS_SALE", "TRANSACTION", txId, "$receipt Total=$total DZD (${paymentMethod.name})")
             tx.copy(id = txId)
         }
     }
@@ -569,6 +966,118 @@ class CyberArenaRepository(private val db: CyberArenaDatabase) {
             val existing = customerDao.getCustomerById(existingId) ?: return
             customerDao.updateCustomer(existing.copy(fullName = fullName.trim(), phone = phone.trim(), notes = notes.trim()))
             logAudit(actor.user, "CUSTOMER_UPDATE", "CUSTOMER", existingId, fullName.trim())
+        }
+    }
+
+    // --- Customer Debts ---
+    suspend fun recordCustomerDebt(actor: AuthSession, customerId: Long, amountDzd: Double, note: String) {
+        PermissionGuard.requirePermission(actor.permissions, actor.role.code, PermissionCode.MANAGE_CUSTOMERS)
+        require(amountDzd > 0.0) { "Amount must be positive" }
+        db.withTransaction {
+            val customer = customerDao.getCustomerById(customerId) ?: error("Customer not found")
+            val cleanNote = note.trim()
+            customerDao.insertDebt(
+                CustomerDebtEntity(
+                    customerId = customerId,
+                    customerNameSnapshot = customer.fullName,
+                    entryType = "DEBT",
+                    amountDzd = amountDzd,
+                    paymentMethod = "",
+                    note = cleanNote,
+                    createdByUserId = actor.user.id
+                )
+            )
+            customerDao.updateDebtBalance(customerId, amountDzd)
+            val newBalance = customer.debtBalanceDzd + amountDzd
+            opsDao.insertNotification(
+                NotificationEntity(
+                    kind = NotificationKind.CUSTOMER_DEBT.name,
+                    title = "Debt: ${customer.fullName}",
+                    message = "+${amountDzd.toInt()} DZD${if (cleanNote.isNotEmpty()) " ($cleanNote)" else ""} · Balance: ${newBalance.toInt()} DZD",
+                    relatedEntityId = customerId
+                )
+            )
+            logAudit(actor.user, "DEBT_ADD", "CUSTOMER", customerId, "${customer.fullName} +$amountDzd DZD ($cleanNote)")
+        }
+    }
+
+    suspend fun recordCustomerDebtPayment(
+        actor: AuthSession,
+        customerId: Long,
+        amountDzd: Double,
+        paymentMethod: PaymentMethod,
+        note: String
+    ) {
+        PermissionGuard.requirePermission(actor.permissions, actor.role.code, PermissionCode.MANAGE_CUSTOMERS)
+        require(amountDzd > 0.0) { "Amount must be positive" }
+        db.withTransaction {
+            val customer = customerDao.getCustomerById(customerId) ?: error("Customer not found")
+            check(amountDzd <= customer.debtBalanceDzd + 0.01) { "OVERPAY" }
+            val applied = amountDzd.coerceAtMost(customer.debtBalanceDzd)
+            val cleanNote = note.trim().ifEmpty { "Debt repayment" }
+
+            customerDao.insertDebt(
+                CustomerDebtEntity(
+                    customerId = customerId,
+                    customerNameSnapshot = customer.fullName,
+                    entryType = "PAYMENT",
+                    amountDzd = applied,
+                    paymentMethod = paymentMethod.name,
+                    note = cleanNote,
+                    createdByUserId = actor.user.id
+                )
+            )
+            customerDao.updateDebtBalance(customerId, -applied)
+
+            val receipt = "CA-D-${System.currentTimeMillis().toString().takeLast(7)}"
+            val txId = financeDao.insertTransaction(
+                TransactionEntity(
+                    receiptNumber = receipt,
+                    transactionType = "DEBT_PAYMENT",
+                    paymentMethod = paymentMethod.name,
+                    customerId = customerId,
+                    sessionId = null,
+                    userId = actor.user.id,
+                    subtotalDzd = applied,
+                    totalDzd = applied,
+                    cashReceivedDzd = applied,
+                    notes = "${customer.fullName} · $cleanNote"
+                )
+            )
+            financeDao.insertTransactionItem(
+                TransactionItemEntity(
+                    transactionId = txId,
+                    productId = null,
+                    itemName = "Debt repayment (${customer.fullName})",
+                    quantity = 1,
+                    unitPriceDzd = applied,
+                    totalDzd = applied
+                )
+            )
+            if (paymentMethod == PaymentMethod.CASH) {
+                financeDao.getOpenRegister()?.let { reg ->
+                    financeDao.insertCashMovement(
+                        CashMovementEntity(
+                            registerId = reg.id,
+                            movementType = CashMovementType.DEBT_PAYMENT.name,
+                            amountDzd = applied,
+                            description = "$receipt · ${customer.fullName}",
+                            referenceId = txId,
+                            userId = actor.user.id
+                        )
+                    )
+                }
+            }
+            val remaining = (customer.debtBalanceDzd - applied).coerceAtLeast(0.0)
+            opsDao.insertNotification(
+                NotificationEntity(
+                    kind = NotificationKind.CUSTOMER_DEBT.name,
+                    title = "Debt paid: ${customer.fullName}",
+                    message = "-${applied.toInt()} DZD · Remaining: ${remaining.toInt()} DZD",
+                    relatedEntityId = customerId
+                )
+            )
+            logAudit(actor.user, "DEBT_PAYMENT", "CUSTOMER", customerId, "${customer.fullName} -$applied DZD (${paymentMethod.name})")
         }
     }
 
@@ -708,7 +1217,7 @@ class CyberArenaRepository(private val db: CyberArenaDatabase) {
         db.withTransaction {
             val reg = financeDao.getOpenRegister() ?: error("No open cash register")
             val signed = when (type) {
-                CashMovementType.DEPOSIT, CashMovementType.OPENING, CashMovementType.SALE, CashMovementType.SESSION_PAYMENT -> amountDzd
+                CashMovementType.DEPOSIT, CashMovementType.OPENING, CashMovementType.SALE, CashMovementType.SESSION_PAYMENT, CashMovementType.DEBT_PAYMENT -> amountDzd
                 CashMovementType.WITHDRAWAL, CashMovementType.EXPENSE, CashMovementType.REFUND, CashMovementType.CLOSING -> -amountDzd
             }
             financeDao.insertCashMovement(
@@ -841,6 +1350,38 @@ class CyberArenaRepository(private val db: CyberArenaDatabase) {
         logAudit(actor.user, "EMPLOYEE_STATUS", "USER", userId, "${user.username} active=$active")
     }
 
+    suspend fun deleteEmployee(actor: AuthSession, userId: Long) {
+        PermissionGuard.requirePermission(actor.permissions, actor.role.code, PermissionCode.MANAGE_EMPLOYEES)
+        db.withTransaction {
+            val target = authDao.getUserById(userId) ?: return@withTransaction
+            val targetRole = authDao.getRoleById(target.roleId)
+            check(targetRole?.code != RoleCode.OWNER.name) { "Cannot delete Owner account" }
+            check(target.id != actor.user.id) { "Cannot delete active signed-in account" }
+
+            // Reassign RESTRICT foreign keys to an Owner account so sales & session history stay intact
+            val ownerRole = authDao.getRoleByCode(RoleCode.OWNER.name)
+            val fallbackOwnerId = authDao.getUsersOnce()
+                .firstOrNull { it.roleId == ownerRole?.id && it.id != userId }?.id
+                ?: actor.user.id
+
+            val sqlDb = db.openHelper.writableDatabase
+            sqlDb.execSQL("UPDATE sessions SET startedByUserId = ? WHERE startedByUserId = ?", arrayOf(fallbackOwnerId, userId))
+            sqlDb.execSQL("UPDATE sessions SET closedByUserId = ? WHERE closedByUserId = ?", arrayOf(fallbackOwnerId, userId))
+            sqlDb.execSQL("UPDATE transactions SET userId = ? WHERE userId = ?", arrayOf(fallbackOwnerId, userId))
+            sqlDb.execSQL("UPDATE expenses SET createdByUserId = ? WHERE createdByUserId = ?", arrayOf(fallbackOwnerId, userId))
+            sqlDb.execSQL("UPDATE cash_registers SET openedByUserId = ? WHERE openedByUserId = ?", arrayOf(fallbackOwnerId, userId))
+            sqlDb.execSQL("UPDATE cash_registers SET closedByUserId = NULL WHERE closedByUserId = ?", arrayOf(userId))
+            sqlDb.execSQL("UPDATE cash_movements SET userId = ? WHERE userId = ?", arrayOf(fallbackOwnerId, userId))
+            sqlDb.execSQL("UPDATE session_events SET userId = NULL WHERE userId = ?", arrayOf(userId))
+            sqlDb.execSQL("UPDATE reservations SET createdByUserId = NULL WHERE createdByUserId = ?", arrayOf(userId))
+            sqlDb.execSQL("UPDATE inventory_movements SET userId = NULL WHERE userId = ?", arrayOf(userId))
+            sqlDb.execSQL("UPDATE maintenance_records SET reportedByUserId = NULL WHERE reportedByUserId = ?", arrayOf(userId))
+
+            authDao.deleteUserById(userId)
+            logAudit(actor.user, "EMPLOYEE_DELETE", "USER", userId, "Deleted employee ${target.fullName}")
+        }
+    }
+
     // --- Maintenance ---
     suspend fun logMaintenance(actor: AuthSession, deviceId: Long, title: String, description: String, costDzd: Double) {
         PermissionGuard.requirePermission(actor.permissions, actor.role.code, PermissionCode.MANAGE_MAINTENANCE)
@@ -893,18 +1434,20 @@ class CyberArenaRepository(private val db: CyberArenaDatabase) {
         )
     }
 
-    // --- Full Factory Reset (preserves roles, permissions & staff PIN accounts) ---
+    // --- Full Factory Reset (preserves roles, permissions & Owner account only) ---
     suspend fun wipeAllData(actor: AuthSession) {
         PermissionGuard.requirePermission(actor.permissions, actor.role.code, PermissionCode.BACKUP_RESTORE)
         db.withTransaction {
             val sqlDb = db.openHelper.writableDatabase
             listOf(
-                "transaction_items", "transactions", "session_events", "sessions",
+                "transaction_items", "transactions", "session_orders", "session_events", "sessions",
                 "reservations", "inventory_movements", "products", "suppliers",
                 "categories", "cash_movements", "cash_registers", "expenses",
                 "maintenance_records", "notifications", "audit_logs",
-                "devices", "zones", "customers"
+                "customer_debts", "devices", "zones", "customers"
             ).forEach { table -> sqlDb.execSQL("DELETE FROM $table") }
+            // Delete all employees except Owner account(s)
+            authDao.deleteNonOwnerUsers()
             opsDao.upsertSetting(SettingEntity("initialized_once", "true"))
         }
     }

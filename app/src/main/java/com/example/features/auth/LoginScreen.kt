@@ -21,11 +21,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -192,89 +194,97 @@ fun LoginScreen(
 
                     Spacer(Modifier.height(18.dp))
 
-                    // 4-Digit PIN Indicator Dots
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        repeat(4) { i ->
-                            val filled = i < pin.length
-                            Box(
-                                modifier = Modifier
-                                    .padding(horizontal = 12.dp)
-                                    .size(if (filled) 18.dp else 16.dp)
-                                    .background(
-                                        if (filled) AccentViolet else BgSecondary,
-                                        CircleShape
-                                    )
-                                    .border(
-                                        width = 2.dp,
-                                        color = if (filled) AccentCyanBright else BorderSubtle,
-                                        shape = CircleShape
-                                    )
-                            )
-                        }
-                    }
-
-                    Spacer(Modifier.height(22.dp))
-
-                    val rows = listOf(
-                        listOf("1", "2", "3"),
-                        listOf("4", "5", "6"),
-                        listOf("7", "8", "9"),
-                        listOf("C", "0", "<")
-                    )
-                    rows.forEach { row ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    // Force LTR on numeric PIN dots and keypad so 1-2-3 stays left-to-right in Arabic RTL
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            row.forEach { key ->
-                                val isSpecial = key == "C" || key == "<"
-                                Surface(
-                                    onClick = {
-                                        when (key) {
-                                            "C" -> pin = ""
-                                            "<" -> if (pin.isNotEmpty()) pin = pin.dropLast(1)
-                                            else -> if (pin.length < 4) {
-                                                val next = pin + key
-                                                pin = next
-                                                if (next.length == 4) {
-                                                    onLoginPin(next)
-                                                    pin = ""
+                            // 4-Digit PIN Indicator Dots
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                repeat(4) { i ->
+                                    val filled = i < pin.length
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(horizontal = 12.dp)
+                                            .size(if (filled) 18.dp else 16.dp)
+                                            .background(
+                                                if (filled) AccentViolet else BgSecondary,
+                                                CircleShape
+                                            )
+                                            .border(
+                                                width = 2.dp,
+                                                color = if (filled) AccentCyanBright else BorderSubtle,
+                                                shape = CircleShape
+                                            )
+                                    )
+                                }
+                            }
+
+                            Spacer(Modifier.height(22.dp))
+
+                            val rows = listOf(
+                                listOf("1", "2", "3"),
+                                listOf("4", "5", "6"),
+                                listOf("7", "8", "9"),
+                                listOf("C", "0", "<")
+                            )
+                            rows.forEach { row ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    row.forEach { key ->
+                                        val isSpecial = key == "C" || key == "<"
+                                        Surface(
+                                            onClick = {
+                                                when (key) {
+                                                    "C" -> pin = ""
+                                                    "<" -> if (pin.isNotEmpty()) pin = pin.dropLast(1)
+                                                    else -> if (pin.length < 4) {
+                                                        val next = pin + key
+                                                        pin = next
+                                                        if (next.length == 4) {
+                                                            onLoginPin(next)
+                                                            pin = ""
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(60.dp)
+                                                .testTag("pin_key_$key"),
+                                            shape = RoundedCornerShape(16.dp),
+                                            color = if (isSpecial) CardSurfaceElevated else BgSecondary,
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (key == "C") AccentCyan.copy(alpha = 0.45f) else BorderSubtle
+                                            )
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                if (key == "<") {
+                                                    Icon(
+                                                        imageVector = Icons.AutoMirrored.Filled.Backspace,
+                                                        contentDescription = "Backspace",
+                                                        tint = AccentVioletBright
+                                                    )
+                                                } else {
+                                                    Text(
+                                                        text = key,
+                                                        style = MonoTextStyle.copy(
+                                                            fontSize = 22.sp,
+                                                            color = if (key == "C") AccentCyanBright else TextPrimary
+                                                        )
+                                                    )
                                                 }
                                             }
-                                        }
-                                    },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(60.dp)
-                                        .testTag("pin_key_$key"),
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = if (isSpecial) CardSurfaceElevated else BgSecondary,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (key == "C") AccentCyan.copy(alpha = 0.45f) else BorderSubtle
-                                    )
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        if (key == "<") {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Filled.Backspace,
-                                                contentDescription = "Backspace",
-                                                tint = AccentVioletBright
-                                            )
-                                        } else {
-                                            Text(
-                                                text = key,
-                                                style = MonoTextStyle.copy(
-                                                    fontSize = 22.sp,
-                                                    color = if (key == "C") AccentCyanBright else TextPrimary
-                                                )
-                                            )
                                         }
                                     }
                                 }
@@ -284,43 +294,7 @@ fun LoginScreen(
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
-
-            // Quick Reference PIN chips
-            ArenaCard(
-                modifier = Modifier.widthIn(max = 420.dp).fillMaxWidth(),
-                containerColor = BgSecondary,
-                borderColor = BorderSubtle
-            ) {
-                Text(
-                    text = if (currentLanguage == AppLanguage.AR) "رموز PIN الافتراضية:"
-                    else if (currentLanguage == AppLanguage.FR) "Codes PIN par défaut :"
-                    else "Default staff PINs:",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = AccentCyanBright,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly
-                ) {
-                    PinBadge(if (currentLanguage == AppLanguage.AR) "مالك" else "Owner", "1111")
-                    PinBadge(if (currentLanguage == AppLanguage.AR) "مسير" else "Mgr", "4444")
-                    PinBadge(if (currentLanguage == AppLanguage.AR) "كاشير" else "Cash", "2222")
-                    PinBadge(if (currentLanguage == AppLanguage.AR) "تقني" else "Tech", "3333")
-                }
-            }
             Spacer(Modifier.height(14.dp))
         }
-    }
-}
-
-@Composable
-private fun PinBadge(roleLabel: String, code: String) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(roleLabel, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-        Text(code, style = MonoTextStyle.copy(fontSize = 13.sp, color = TextPrimary))
     }
 }

@@ -1,0 +1,17 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Hexagonal esports shield outline -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.9"
+        android:strokeLineJoin="round"
+        android:pathData="M12,2.2 L20.5,7.1 L20.5,16.9 L12,21.8 L3.5,16.9 L3.5,7.1 Z" />
+    <!-- Sharp energy bolt emblem -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M13.2,6.2 L7.8,13.1 L11.4,13.1 L10.8,17.8 L16.2,10.9 L12.6,10.9 Z" />
+</vector>
